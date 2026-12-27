@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Well-formed XML that is not a DUnitX results document: NUnit 3 output, with a
+  test-run root. DUnitX emits no such thing (its only two XML loggers write
+  test-results and testsuites; the xUnit unit is an empty stub), so a file like
+  this means the wrong runner's output was passed in, and it must not be read
+  as an empty pass.
+-->
+<test-run id="2" testcasecount="4" result="Passed" total="4" passed="4" failed="0" skipped="0" asserts="4">
+  <test-suite type="Assembly" name="Foreign.Tests.dll" testcasecount="4" result="Passed">
+    <test-case id="1001" name="A_One" result="Passed" duration="0.001" />
+  </test-suite>
+</test-run>

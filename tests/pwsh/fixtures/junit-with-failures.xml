@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The same run as with-failures.xml, written by the DUnitX JUnit logger
+  (TDUnitXXMLJUnitLogger) instead of the NUnit one. Three things differ and all
+  three matter to the parser:
+    tests="7" counts RunResults.TestCount, which INCLUDES the ignored test,
+      where the NUnit logger's total excludes it.
+    time="0.042" on the root is a real duration, where the NUnit logger writes
+      a time of day on its assembly node.
+    testsuite name is the NAMESPACE (FullName minus the fixture name), so the
+      class comes from testcase/@classname and not from the suite.
+  A failure carries its message in the attribute and repeats it in the CDATA;
+  an error carries the message in the attribute and the STACK TRACE in the
+  CDATA. A skipped test is an empty element with no reason text at all.
+-->
+<testsuites name="C:\fake\test\Win64\Release\Fake.Tests.exe" tests="7" disabled="1" errors="1" failures="3" time="0.042">
+  <testsuite name="Test.Fake" tests="3" disabled="0" errors="1" failures="1" time="0.006" timestamp="2026-12-02T11:40:03">
+    <testcase classname="TAlphaTests" name="A_Passes" time="0.001">
+    </testcase>
+    <testcase classname="TAlphaTests" name="B_Fails" time="0.002">
+      <failure message="Expected &lt;begin x end&gt; but got &lt;begin x&gt;">
+        <![CDATA[ Expected <begin x end> but got <begin x> ]]>
+      </failure>
+    </testcase>
+    <testcase classname="TAlphaTests" name="C_Errors" time="0.003">
+      <error message="EAccessViolation: Access violation at address 00401234">
+        <![CDATA[ Test.Fake.Alpha.pas:200 ]]>
+      </error>
+    </testcase>
+  </testsuite>
+  <testsuite name="Test.Fake" tests="4" disabled="1" errors="0" failures="2" time="0.003" timestamp="2026-12-02T11:40:03">
+    <testcase classname="TBetaTests" name="D_Passes" time="0.001">
+    </testcase>
+    <testcase classname="TBetaTests" name="E_Fails" time="0.001">
+      <failure message="Expected 4 but got 5">
+        <![CDATA[ Expected 4 but got 5 ]]>
+      </failure>
+    </testcase>
+    <testcase classname="TBetaTests" name="F_Ignored" time="0.000">
+      <skipped/>
+    </testcase>
+    <testcase classname="TBetaTests" name="G_Case.a|b" time="0.001">
+      <failure message="Pipe | in the case name must not break the Markdown table">
+        <![CDATA[ Pipe | in the case name must not break the Markdown table ]]>
+      </failure>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<!--
+  A structurally valid result file that records no tests at all, which is what
+  a suite whose fixtures were all filtered out (or which registered none)
+  produces. It reports zero failures, so anything that only checks for failures
+  reads it as a clean pass.
+-->
+<test-results name="C:\fake\test\Win64\Release\Fake.Tests.exe" total="0" errors="0" failures="0" ignored="0" inconclusive="0" not-run="0" skipped="0" invalid="0" date="2026-12-03" time="08:00:00">
+  <culture-info current-culture="en" current-uiculture="en" />
+  <test-suite type="Assembly" name="Fake.Tests.exe" executed="true" result="Success" success="True" time="08:00:00" asserts="0">
+    <results>
+    </results>
+  </test-suite>
+</test-results>

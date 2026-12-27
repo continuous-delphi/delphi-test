@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<test-results name="C:\fake\test\Win64\Release\Fake.Tests.exe" total="6" errors="1" failures="3" ignored="1" inconclusive="0" not-run="1" skipped="0" invalid="0" date="2026-12-02" time="11:40:03">
+  <culture-info current-culture="en" current-uiculture="en" />
+  <test-suite type="Assembly" name="Fake.Tests.exe" executed="true" result="Failure" success="False" time="11:40:03" asserts="0">
+    <results>
+        <test-suite type="Namespace" name="Test" executed="true" result="Failure" success="False" time="0.042" asserts="0" >
+          <results>
+              <test-suite type="Fixture" name="TAlphaTests" executed="True" result="Failure" success="False" time="0.030" >
+                <results>
+                  <test-case name="A_Passes" executed="True" result="Success" success="True" time="0.001" asserts="0" />
+                  <test-case name="B_Fails" executed="True" result="Failure" success="False" time="0.002" asserts="0" >
+                    <failure>
+                      <message>
+                        <![CDATA[ Expected <begin x end> but got <begin x> ]]>
+                      </message>
+                      <stack-trace>
+                        <![CDATA[ Test.Fake.Alpha.pas:142 ]]>
+                      </stack-trace>
+                    </failure>
+                  </test-case>
+                  <test-case name="C_Errors" executed="True" result="Error" success="False" time="0.003" asserts="0" >
+                    <failure>
+                      <message>
+                        <![CDATA[ EAccessViolation: Access violation at address 00401234 ]]>
+                      </message>
+                      <stack-trace>
+                        <![CDATA[ Test.Fake.Alpha.pas:200 ]]>
+                      </stack-trace>
+                    </failure>
+                  </test-case>
+                </results>
+              </test-suite>
+              <test-suite type="Fixture" name="TBetaTests" executed="True" result="Failure" success="False" time="0.012" >
+                <results>
+                  <test-case name="D_Passes" executed="True" result="Success" success="True" time="0.001" asserts="0" />
+                  <test-case name="E_Fails" executed="True" result="Failure" success="False" time="0.001" asserts="0" >
+                    <failure>
+                      <message>
+                        <![CDATA[ Expected 4 but got 5 ]]>
+                      </message>
+                      <stack-trace>
+                        <![CDATA[ Test.Fake.Beta.pas:51 ]]>
+                      </stack-trace>
+                    </failure>
+                  </test-case>
+                  <test-case name="F_Ignored" executed="False" result="Ignored" time="0.000" asserts="0" >
+                    <reason>
+                      <message>
+                        <![CDATA[ Not implemented yet ]]>
+                      </message>
+                    </reason>
+                  </test-case>
+                  <test-case name="G_Case.a|b" executed="True" result="Failure" success="False" time="0.001" asserts="0" >
+                    <failure>
+                      <message>
+                        <![CDATA[ Pipe | in the case name must not break the Markdown table ]]>
+                      </message>
+                      <stack-trace>
+                        <![CDATA[ Test.Fake.Beta.pas:77 ]]>
+                      </stack-trace>
+                    </failure>
+                  </test-case>
+                </results>
+              </test-suite>
+          </results>
+        </test-suite>
+    </results>
+  </test-suite>
+</test-results>

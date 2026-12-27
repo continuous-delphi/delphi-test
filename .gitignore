@@ -1,0 +1,24 @@
+# PowerShell test output
+tests/pwsh/results/*.xml
+
+# Session commit scripts
+tools/commit*
+
+.claude/*
+*.log
+*.env
+*.json
+*.html
+*.xml
+*.info
+*.txt
+
+# Test fixtures are DUnitX NUnit XML and delphi-test.json configs, both of
+# which the catch-all patterns above would swallow. They are inputs to the
+# suite, not generated output, so re-include them explicitly.
+!tests/pwsh/fixtures/**/*.xml
+!tests/pwsh/fixtures/**/*.json
+!tests/pwsh/fixtures/**/*.txt
+
+# The ticket list is tracked despite the *.txt catch-all.
+!tools/repo_tickets.txt
