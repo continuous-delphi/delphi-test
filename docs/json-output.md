@@ -97,9 +97,9 @@ code 4).
 
 ## Error Cases
 
-The result document is emitted for almost every outcome, because a consumer
-needs the reason more than it needs a bare exit code. Measured behaviour per
-exit code:
+The result document is emitted for **every** outcome, because a consumer needs
+the reason more than it needs a bare exit code. Measured behaviour per exit
+code:
 
 | Exit | `-Json` on stdout | `-OutputFile` written | `status` |
 |-----:|-------------------|-----------------------|----------|
@@ -108,18 +108,19 @@ exit code:
 | 6 | yes | yes | `notests` |
 | 4 | yes | yes | `error`, or `noresults` when the file was simply absent |
 | 3 | yes | yes | `error` |
-| 2 | **no** | yes | `error` |
-| 1 | no | yes | `error` |
+| 2 | yes | yes | `error` |
+| 1 | yes | yes | `error` |
 
-Exit 2 and 1 are the two that emit nothing on stdout: argument validation runs
-before the publish step, and the outer `catch` has no results to report. In both
-cases the diagnostic goes to stderr and `-OutputFile`, if given, still receives a
-document whose `ok` is `false` and whose `error` carries the reason.
-
-Under `-WhatIf` nothing is written at all, including `-OutputFile`; the document
-appears on stdout only.
+The diagnostic also goes to stderr in every failing case. Under `-WhatIf`
+nothing is written to disk, including `-OutputFile`; the document appears on
+stdout only.
 
 Callers should branch on the exit code first, then read `status` for detail.
+
+Nothing else is ever written to stdout under `-Json`. Warnings are redirected to
+stderr rather than dropped, because in a redirected child process the host's
+warning output shares the stdout handle and would otherwise arrive stapled to
+the front of the document.
 
 ## `-Version -Format json`
 

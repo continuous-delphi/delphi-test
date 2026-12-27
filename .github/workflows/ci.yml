@@ -46,3 +46,71 @@ jobs:
           path: tests/pwsh/results/pester-results.xml
           if-no-files-found: warn
           retention-days: 7
+
+  windows-tests:
+    name: PowerShell tests (Windows, pwsh + 5.1)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Pester and PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module Pester -MinimumVersion 5.7.0 -Force -Scope CurrentUser
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+
+      - name: Run PowerShell test suite
+        shell: pwsh
+        env:
+          TERM: dumb
+          NO_COLOR: "1"
+        run: |
+          $PSStyle.OutputRendering = 'PlainText'
+          ./tests/run-tests.ps1
+
+      # The suite itself needs Pester 5.7 and so runs under pwsh only. That left
+      # Windows PowerShell 5.1 completely untested, and it was BROKEN: hashtable
+      # input to `Measure-Object -Property` only works from PowerShell 6, so
+      # reading any NUnit 2 results file failed with "the value of argument
+      # Property is not valid" and every run reported no usable results. The
+      # script declares #requires -Version 5.1 and the README documents a
+      # powershell.exe invocation, so 5.1 is a supported host and gets a smoke
+      # test of its own over every fixture.
+      - name: Smoke-test under Windows PowerShell 5.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @{
+            'all-passing'          = @{ Exit = 0; Status = 'passing'; Total = 4 }
+            'with-failures'        = @{ Exit = 5; Status = 'failing'; Total = 7 }
+            'nunit3-with-failures' = @{ Exit = 5; Status = 'failing'; Total = 7 }
+            'junit-with-failures'  = @{ Exit = 5; Status = 'failing'; Total = 7 }
+            'comma-decimal'        = @{ Exit = 0; Status = 'passing'; Total = 4 }
+            'truncated'            = @{ Exit = 4; Status = 'error';   Total = 3 }
+            'empty-suite'          = @{ Exit = 6; Status = 'notests'; Total = 0 }
+          }
+          $failures = 0
+          foreach ($name in $expected.Keys | Sort-Object) {
+            $want = $expected[$name]
+            $raw = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+              ./source/delphi-test.ps1 -ResultsFile "./tests/pwsh/fixtures/$name.xml" -Json 2>$null
+            $code = $LASTEXITCODE
+            $got = try { ($raw -join "`n" | ConvertFrom-Json) } catch { $null }
+            if ($null -eq $got) {
+              Write-Host "[FAIL] $name : no JSON on stdout (exit $code)"
+              $failures++
+              continue
+            }
+            if ($code -ne $want.Exit -or $got.status -ne $want.Status -or $got.total -ne $want.Total) {
+              Write-Host "[FAIL] $name : exit=$code status=$($got.status) total=$($got.total), expected exit=$($want.Exit) status=$($want.Status) total=$($want.Total)"
+              $failures++
+            }
+            else {
+              Write-Host "[ok]   $name : exit=$code status=$($got.status) total=$($got.total)"
+            }
+          }
+          if ($failures -gt 0) { throw "$failures fixture(s) behaved differently under Windows PowerShell 5.1." }

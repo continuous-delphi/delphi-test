@@ -11,6 +11,30 @@ Describe 'Read-DUnitXResultFile' {
     BeforeAll {
         . "$PSScriptRoot/TestHelpers.ps1"
         . (Get-ScriptUnderTestPath)
+
+        function Get-SharedNameResultXml {
+            # Two fixtures with the SAME class name under different namespaces,
+            # each with its own recorded suite time.
+            return @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<test-results name="x" total="2" errors="0" failures="0" ignored="0" not-run="0" date="2026-12-27" time="10:00:00">
+  <test-suite type="Assembly" name="x" time="10:00:00">
+    <results>
+      <test-suite type="Namespace" name="UnitA" time="0.001"><results>
+        <test-suite type="Fixture" name="TSharedTests" time="0.001"><results>
+          <test-case name="One" result="Success" time="0.000" />
+        </results></test-suite>
+      </results></test-suite>
+      <test-suite type="Namespace" name="UnitB" time="0.002"><results>
+        <test-suite type="Fixture" name="TSharedTests" time="0.002"><results>
+          <test-case name="Two" result="Success" time="0.000" />
+        </results></test-suite>
+      </results></test-suite>
+    </results>
+  </test-suite>
+</test-results>
+'@
+        }
     }
 
     Context 'a passing run' {
@@ -159,10 +183,21 @@ Describe 'Read-DUnitXResultFile' {
         }
 
         It 'throws on well-formed XML from a runner DUnitX is not' {
-            # NUnit 3 <test-run>. DUnitX emits only <test-results> and
-            # <testsuites>, so this is the wrong runner's output, not an empty run.
+            # xUnit.net <assemblies>. DUnitX writes test-results, test-run and
+            # testsuites, so this is the wrong runner's output, not an empty run.
             { Read-DUnitXResultFile -Path (Get-FixturePath 'unsupported-root.xml') } |
-                Should -Throw -ExpectedMessage '*test-run*'
+                Should -Throw -ExpectedMessage '*assemblies*'
+        }
+
+        It 'names every format it does accept when it rejects one' {
+            # A bare "unexpected root element" leaves the caller guessing which
+            # logger to switch on.
+            $message = ''
+            try { Read-DUnitXResultFile -Path (Get-FixturePath 'unsupported-root.xml') }
+            catch { $message = $_.Exception.Message }
+            foreach ($expected in 'test-results', 'test-run', 'testsuites') {
+                $message | Should -BeLike "*$expected*"
+            }
         }
     }
 
@@ -227,6 +262,83 @@ Describe 'Read-DUnitXResultFile' {
             $ignored.Message | Should -BeNullOrEmpty
         }
     }
+
+    Context 'the NUnit 3 logger' {
+
+        BeforeAll {
+            $script:NUnit3 = Read-DUnitXResultFile -Path (Get-FixturePath 'nunit3-with-failures.xml')
+            $script:NUnit2 = Read-DUnitXResultFile -Path (Get-FixturePath 'with-failures.xml')
+        }
+
+        It 'identifies the format it read' {
+            $script:NUnit3.Format | Should -Be 'NUnit3'
+        }
+
+        It 'reaches the same counts as the NUnit 2 logger for the same run' {
+            foreach ($key in 'Total', 'Passed', 'Failed', 'Errors', 'Ignored', 'Executed') {
+                $script:NUnit3[$key] | Should -Be $script:NUnit2[$key] -Because "the $key count must not depend on which logger wrote the file"
+            }
+        }
+
+        It 'translates the NUnit 3 result vocabulary' {
+            # Passed/Failed/Skipped rather than Success/Failure/Ignored.
+            @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'A_Passes'  })[0].Result | Should -Be 'Success'
+            @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'B_Fails'   })[0].Result | Should -Be 'Failure'
+            @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'F_Ignored' })[0].Result | Should -Be 'Ignored'
+        }
+
+        It 'counts a Warning as an error, as DUnitX does' {
+            # NUnit3SuiteResult treats warnings as not-passed, and there is no
+            # NUnit 2 equivalent, so a Warning must not silently pass.
+            @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'C_Errors' })[0].Result | Should -Be 'Error'
+            $script:NUnit3.Errors | Should -Be 1
+        }
+
+        It 'reconciles against a total that INCLUDES skipped tests' {
+            $script:NUnit3.HeaderTotal    | Should -Be 7
+            $script:NUnit3.ExpectedNodes  | Should -Be 7
+            $script:NUnit3.HeaderMismatch | Should -BeFalse
+            $script:NUnit2.HeaderTotal    | Should -Be 6 -Because 'the NUnit 2 total excludes the ignored test'
+        }
+
+        It 'reads durations from the duration attribute, not time' {
+            $script:NUnit3.DurationSeconds | Should -Be 0.042
+        }
+
+        It 'takes the fixture from the test-case classname' {
+            @($script:NUnit3.Fixtures | ForEach-Object { $_.Name }) | Should -Be @('TAlphaTests', 'TBetaTests')
+            @($script:NUnit3.Fixtures | ForEach-Object { $_.Key })  | Should -Be @('Test.Fake.TAlphaTests', 'Test.Fake.TBetaTests')
+        }
+
+        It 'captures a failure message and stack trace' {
+            $failure = @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'B_Fails' })[0]
+            $failure.Message    | Should -Be 'Expected <begin x end> but got <begin x>'
+            $failure.StackTrace | Should -Be 'Test.Fake.Alpha.pas:142'
+        }
+
+        It 'captures the reason a test was skipped' {
+            @($script:NUnit3.Tests | Where-Object { $_.Result -eq 'Ignored' })[0].Message | Should -Be 'Not implemented yet'
+        }
+    }
+
+    Context 'fixtures that share a class name' {
+
+        It 'keeps two same-named fixtures in different units apart' {
+            # NUnit 2 puts only the class name on the fixture suite, so grouping
+            # on that alone merged them into one row and halved the fixture count.
+            $path = Join-Path ([System.IO.Path]::GetTempPath()) "shared-$([guid]::NewGuid().ToString('N')).xml"
+            try {
+                [System.IO.File]::WriteAllText($path, (Get-SharedNameResultXml))
+                $result = Read-DUnitXResultFile -Path $path
+                $result.Fixtures.Count | Should -Be 2
+                @($result.Fixtures | ForEach-Object { $_.Key }) | Should -Be @('UnitA.TSharedTests', 'UnitB.TSharedTests')
+                # The short name is ambiguous here, so the qualified key is shown.
+                @($result.Fixtures | ForEach-Object { $_.Name }) | Should -Be @('UnitA.TSharedTests', 'UnitB.TSharedTests')
+                $result.DurationSeconds | Should -Be 0.003 -Because 'each fixture keeps its own recorded suite time'
+            }
+            finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+        }
+    }
 }
 
 Describe 'ConvertTo-InvariantNumber' {
@@ -262,6 +374,8 @@ Describe 'Get-XmlArgumentPath' {
         @{ CliArgs = '--xmlfile:out/results.xml';          Expected = 'out/results.xml' }
         @{ CliArgs = '-xml="out/with space.xml" -b';       Expected = 'out/with space.xml' }
         @{ CliArgs = '-xml:C:\out\results.xml';            Expected = 'C:\out\results.xml' }
+        @{ CliArgs = '"-xml:out/with space.xml" -b';       Expected = 'out/with space.xml' }
+        @{ CliArgs = '-b "--xmlfile:C:\a b\r.xml"';        Expected = 'C:\a b\r.xml' }
         @{ CliArgs = '-b -cm:Quiet';                       Expected = $null }
         @{ CliArgs = '';                                   Expected = $null }
         @{ CliArgs = '--noxml:nope.xml';                   Expected = $null }

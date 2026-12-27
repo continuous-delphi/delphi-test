@@ -168,6 +168,34 @@ Describe 'delphi-test.ps1 end to end' {
             ($run.StdErr -join "`n") | Should -Not -BeLike '*Missing an argument*'
         }
 
+        It 'lets DELPHI_TEST_ARGS outrank a config arguments, and the CLI outrank both' {
+            # The environment variable is how a CI wrapper hands pipeline
+            # arguments to the tool, so a delphi-test.json sitting in the repo
+            # must not silently replace what the pipeline asked for.
+            $dir = Join-Path $script:WorkDir 'argprec'
+            New-Item -Path $dir -ItemType Directory -Force | Out-Null
+            $probe = Join-Path $dir 'results.xml'
+            Copy-Item -LiteralPath (Get-FixturePath 'all-passing.xml') -Destination $probe -Force
+            [System.IO.File]::WriteAllText((Join-Path $dir 'delphi-test.json'), (@{ arguments = '--from-config' } | ConvertTo-Json))
+            $stub = Write-StubTestExecutable -Path (Join-Path $dir 'noop') -ResultsSource $probe -ResultsTarget $probe
+
+            try {
+                $env:DELPHI_TEST_ARGS = '--from-env'
+                $fromEnv = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                    '-RootPath', $dir, '-Execute', $stub, '-ResultsFile', $probe, '-OutputLevel', 'detailed'
+                )
+                $fromCli = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                    '-RootPath', $dir, '-Execute', $stub, '-ResultsFile', $probe, '-OutputLevel', 'detailed', '-Arguments:--from-cli'
+                )
+            }
+            finally { $env:DELPHI_TEST_ARGS = $null }
+
+            ($fromEnv.StdOut -join "`n") | Should -BeLike '*--from-env*'
+            ($fromEnv.StdOut -join "`n") | Should -Not -BeLike '*--from-config*'
+            ($fromCli.StdOut -join "`n") | Should -BeLike '*--from-cli*'
+            ($fromCli.StdOut -join "`n") | Should -Not -BeLike '*--from-env*'
+        }
+
         It 'accepts the same value through DELPHI_TEST_ARGS' {
             try {
                 $env:DELPHI_TEST_ARGS = '--hidebanner --consolemode:Quiet'
@@ -250,9 +278,17 @@ Describe 'delphi-test.ps1 end to end' {
             Test-Path -LiteralPath $script:ExecResults | Should -BeFalse -Because 'the previous results are deleted before the run, not merely compared afterwards'
         }
 
-        It 'falls back to a timestamp check when the stale file cannot be removed' {
+        It 'falls back to a timestamp check when the stale file cannot be removed' -Skip:(-not $IsWindows) {
             # Deletion can fail on a locked or read-only file. That must degrade
             # to "not updated by this run", not to reporting the old numbers.
+            #
+            # Windows only: the guard relies on a mandatory file lock, which is
+            # a Windows semantic. POSIX advisory locks do not stop unlink, and
+            # root ignores permissions entirely -- so on Linux the delete
+            # succeeds, the fallback never engages, and the test would fail for
+            # a reason that has nothing to do with the tool. (Reported from a
+            # root Linux container; reproduced as a skip rather than papered
+            # over with a permission tweak that root would also ignore.)
             Copy-Item -LiteralPath $script:GoodSource -Destination $script:ExecResults -Force
             $handle = [System.IO.File]::Open($script:ExecResults, 'Open', 'Read', 'None')
             try {
@@ -417,10 +453,11 @@ Describe 'delphi-test.ps1 end to end' {
             ($run.StdErr -join "`n") | Should -Not -BeLike '*TOP-SECRET-VALUE*'
         }
 
-        It 'overwrites the badge with the bad news, and writes no report' {
-            # A previous green badge must not survive an unconfirmed run, so the
-            # badge IS republished. The report is per-test detail read from a
-            # file that did not reconcile, so it is NOT written.
+        It 'overwrites the badge with the bad news, and the report with a status' {
+            # Neither artifact may keep asserting a verdict the run no longer
+            # supports. The badge goes red; the report is REPLACED by a short
+            # status note rather than either kept stale or filled with detail
+            # read out of a file that did not reconcile.
             $badge   = Join-Path $script:WorkDir 'untrusted/tests.svg'
             $summary = Join-Path $script:WorkDir 'untrusted/summary.md'
             [void](New-Item -Path (Split-Path $badge -Parent) -ItemType Directory -Force)
@@ -433,7 +470,11 @@ Describe 'delphi-test.ps1 end to end' {
             $content = [System.IO.File]::ReadAllText($badge)
             $content | Should -Not -BeLike '*STALE*'
             $content | Should -BeLike '*error*'
-            Test-Path -LiteralPath $summary | Should -BeFalse
+
+            $report = [System.IO.File]::ReadAllText($summary)
+            $report | Should -Match '(?m)^\*\*ERROR\*\*'
+            $report | Should -Not -BeLike '*## Failures*'
+            $report | Should -BeLike '*incomplete*' -Because 'the reason belongs in the report, not only on stderr'
         }
 
         It 'publishes "no results" rather than green when the file is absent' {
@@ -567,6 +608,23 @@ Describe 'delphi-test.ps1 end to end' {
             { $script:WhatIfRun.StdOut -join "`n" | ConvertFrom-Json } | Should -Not -Throw
         }
 
+        It 'still applies the config file, and prints no "Set variable" line' {
+            # Set-Variable supports ShouldProcess, so under -WhatIf it used to
+            # skip the assignment -- config vanished entirely and the preview
+            # reported "Specify -Execute". The "What if: Set variable" line also
+            # landed on stdout, defeating the JSON purity bypass further down.
+            $dir = Join-Path $script:WorkDir 'whatifcfg'
+            New-Item -Path $dir -ItemType Directory -Force | Out-Null
+            $probe = Join-Path $dir 'results.xml'
+            Copy-Item -LiteralPath (Get-FixturePath 'all-passing.xml') -Destination $probe -Force
+            [System.IO.File]::WriteAllText((Join-Path $dir 'delphi-test.json'), (@{ resultsFile = $probe } | ConvertTo-Json))
+
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @('-RootPath', $dir, '-WhatIf')
+            $run.ExitCode | Should -Be 0 -Because 'the config supplies the input, so there is something to preview'
+            ($run.StdOut -join "`n") | Should -Not -BeLike '*Set variable*'
+            ($run.StdOut -join "`n") | Should -BeLike '*Report on DUnitX results*'
+        }
+
         It 'still describes the operation when not emitting JSON' {
             $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
                 '-ResultsFile', (Get-FixturePath 'all-passing.xml'), '-WhatIf'
@@ -629,6 +687,188 @@ Describe 'delphi-test.ps1 end to end' {
             $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @('-RootPath', $projectDir, '-ShowConfig', '-Json')
             $run.ExitCode | Should -Be 0
             ($run.StdOut -join "`n" | ConvertFrom-Json).summaryLevel | Should -Be 'summary'
+        }
+    }
+
+    Context 'the config layer must not change WHICH run happens' {
+
+        BeforeAll {
+            $script:HijackDir = Join-Path $script:WorkDir 'hijack'
+            New-Item -Path $script:HijackDir -ItemType Directory -Force | Out-Null
+            # A stub that overwrites whatever results file it is pointed at.
+            $script:HijackGood = Join-Path $script:HijackDir 'good.xml'
+            Copy-Item -LiteralPath (Get-FixturePath 'all-passing.xml') -Destination $script:HijackGood
+            # Targets saved.xml, so the hijack test can prove the file was not
+            # touched rather than merely that the stub could not reach it.
+            $script:HijackStub = Write-StubTestExecutable -Path (Join-Path $script:HijackDir 'overwriter') `
+                -ResultsSource $script:HijackGood -ResultsTarget (Join-Path $script:HijackDir 'saved.xml')
+            # Targets the default results name, for the cases that do let the
+            # config supply the executable and then read what it wrote.
+            $script:DefaultingStub = Write-StubTestExecutable -Path (Join-Path $script:HijackDir 'defaulting') `
+                -ResultsSource $script:HijackGood -ResultsTarget (Join-Path $script:HijackDir 'dunitx-results.xml')
+            [System.IO.File]::WriteAllText(
+                (Join-Path $script:HijackDir 'delphi-test.json'),
+                (@{ execute = $script:HijackStub } | ConvertTo-Json))
+            $script:HijackDefaultDir = Join-Path $script:WorkDir 'hijack-default'
+            New-Item -Path $script:HijackDefaultDir -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText(
+                (Join-Path $script:HijackDefaultDir 'delphi-test.json'),
+                (@{ execute = $script:DefaultingStub } | ConvertTo-Json))
+        }
+
+        It 'does not run a config execute when the CLI named -ResultsFile' {
+            # THE bug this guard exists for: `-ResultsFile saved.xml` is
+            # documented as running nothing, but a config `execute` turned it
+            # into a run that DELETED saved.xml and overwrote it with the new
+            # results -- reporting "4 passed" for a file that held 3 failures.
+            $saved = Join-Path $script:HijackDir 'saved.xml'
+            Copy-Item -LiteralPath (Get-FixturePath 'with-failures.xml') -Destination $saved -Force
+
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:HijackDir, '-ResultsFile', $saved, '-Json'
+            )
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+
+            $run.ExitCode   | Should -Be 5 -Because 'the file on disk records three failures'
+            $result.mode    | Should -Be 'Report (no run)' -Because 'the CLI asked for a report, not a run'
+            $result.failed  | Should -Be 3
+            Test-Path -LiteralPath $saved | Should -BeTrue -Because 'a read-only command must not delete its input'
+            [System.IO.File]::ReadAllText($saved) | Should -BeLike '*failures="3"*' -Because 'nor overwrite it'
+        }
+
+        It 'still uses a config execute when the CLI named no input at all' {
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:HijackDir, '-Json'
+            )
+            ($run.StdOut -join "`n" | ConvertFrom-Json).mode | Should -Be 'Execute'
+        }
+
+        It 'resolves a config path against -RootPath, not the current directory' {
+            # The config is found via -RootPath, so the paths inside it describe
+            # that project. Resolving them against the caller's directory made a
+            # perfectly good config report "executable not found" -- and it is
+            # the whole run that has to succeed here, not just the path lookup.
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:HijackDefaultDir, '-Json'
+            )
+            $run.ExitCode | Should -Be 0 -Because ($run.StdErr -join "`n")
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+            $result.execute | Should -BeLike '*defaulting*'
+            $result.total   | Should -Be 4
+        }
+    }
+
+    Context 'configuration errors are the caller problem they are' {
+
+        BeforeAll {
+            $script:BadCfgDir = Join-Path $script:WorkDir 'badcfg'
+            New-Item -Path $script:BadCfgDir -ItemType Directory -Force | Out-Null
+        }
+
+        AfterEach {
+            Remove-Item -LiteralPath (Join-Path $script:BadCfgDir 'delphi-test.json') -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'exits 2 on a config file that exists but does not parse' {
+            # It used to warn and carry on with the file's settings silently
+            # dropped -- including a failOnIgnored gate, so one stray comma
+            # could turn a red run green.
+            # A trailing comma will not do: PowerShell 7's ConvertFrom-Json
+            # accepts it, so the file has to be broken in a way both hosts reject.
+            [System.IO.File]::WriteAllText((Join-Path $script:BadCfgDir 'delphi-test.json'), '{ "summaryLevel": ')
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:BadCfgDir, '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            $run.ExitCode | Should -Be 2
+            ($run.StdErr -join "`n") | Should -BeLike '*could not be parsed*'
+        }
+
+        It 'exits 2 on an out-of-range <Key>, not 1' -ForEach @(
+            @{ Key = 'timeoutSeconds'; Value = 0;        Expect = 'timeoutSeconds' }
+            @{ Key = 'summaryLevel';   Value = 'full';   Expect = 'summaryLevel' }
+            @{ Key = 'outputLevel';    Value = 'shouty'; Expect = 'outputLevel' }
+        ) {
+            # Bad input is the caller's to fix (2); an unexpected error is ours (1).
+            [System.IO.File]::WriteAllText((Join-Path $script:BadCfgDir 'delphi-test.json'), (@{ $Key = $Value } | ConvertTo-Json))
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:BadCfgDir, '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            $run.ExitCode | Should -Be 2
+            ($run.StdErr -join "`n") | Should -BeLike "*$Expect*"
+        }
+
+        It 'exits 2 when an explicit -ConfigFile does not exist' {
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-ConfigFile', (Join-Path $script:BadCfgDir 'absent.json'), '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            $run.ExitCode | Should -Be 2
+        }
+
+        It 'lets a project opt out of parent traversal against the home config' {
+            # The nearest layer that states a preference wins, so a project
+            # saying false is not overruled by a home config saying true.
+            # NOT $home: that is a read-only automatic variable in PowerShell.
+            $fakeHome = $env:DELPHI_TEST_HOME_OVERRIDE
+            [System.IO.File]::WriteAllText((Join-Path $fakeHome 'delphi-test.json'), (@{ searchParentFolders = $true; badgeLabel = 'FromHome' } | ConvertTo-Json))
+            try {
+                $parent = Join-Path $script:WorkDir 'traverse'
+                $child  = Join-Path $parent 'child'
+                New-Item -Path $child -ItemType Directory -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $parent 'delphi-test.json'), (@{ badgeLabel = 'FromParent' } | ConvertTo-Json))
+                [System.IO.File]::WriteAllText((Join-Path $child  'delphi-test.json'), (@{ searchParentFolders = $false } | ConvertTo-Json))
+
+                $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @('-RootPath', $child, '-ShowConfig', '-Json')
+                $run.ExitCode | Should -Be 0 -Because ($run.StdErr -join "`n")
+                ($run.StdOut -join "`n" | ConvertFrom-Json).badgeLabel |
+                    Should -Be 'FromHome' -Because 'the project said do not traverse, so the parent layer is skipped'
+            }
+            finally { Remove-Item -LiteralPath (Join-Path $fakeHome 'delphi-test.json') -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    Context 'reports for a run that produced nothing trustworthy' {
+
+        It 'replaces a stale report instead of leaving its verdict standing' {
+            # The badge going red while last week's report still says PASSED is
+            # the stale-green problem in another costume.
+            $summary = Join-Path $script:WorkDir 'stale/summary.md'
+            [void](New-Item -Path (Split-Path $summary -Parent) -ItemType Directory -Force)
+            [System.IO.File]::WriteAllText($summary, "# Test Results`n`n**PASSED** -- 999 of 999 executed tests passed.`n")
+
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-ResultsFile', (Get-FixturePath 'truncated.xml'), '-Summary', $summary
+            )
+            $run.ExitCode | Should -Be 4
+            $content = [System.IO.File]::ReadAllText($summary)
+            $content | Should -Not -BeLike '*999*'
+            $content | Should -Match '(?m)^\*\*ERROR\*\*'
+            $content | Should -Not -BeLike '*## Failures*' -Because 'detail from a file that did not reconcile is worse than none'
+        }
+    }
+
+    Context 'stdout stays machine-readable' {
+
+        It 'keeps a warning off stdout under -Json' {
+            # In a redirected child the host's warning output shares the stdout
+            # handle, so a warning arrives stapled to the front of the document.
+            $probe = Join-Path $script:WorkDir 'warn.xml'
+            Copy-Item -LiteralPath (Get-FixturePath 'all-passing.xml') -Destination $probe -Force
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-ResultsFile', $probe, "-Arguments:-xml:$probe", '-Execute', $script:HijackStub, '-Json'
+            )
+            ($run.StdOut -join "`n") | Should -Not -BeLike '*WARNING*'
+            ($run.StdErr -join "`n") | Should -BeLike '*WARNING*' -Because 'the diagnostic is redirected, not dropped'
+            { $run.StdOut -join "`n" | ConvertFrom-Json } | Should -Not -Throw
+        }
+
+        It 'emits the result document even for invalid arguments' {
+            # Exit 2 used to print nothing at all under -Json, leaving a
+            # consumer with only an exit code.
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @('-Json')
+            $run.ExitCode | Should -Be 2
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+            $result.ok    | Should -BeFalse
+            $result.error | Should -BeLike '*-Execute*'
         }
     }
 

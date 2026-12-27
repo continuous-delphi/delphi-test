@@ -153,6 +153,12 @@ param(
     [Parameter(ParameterSetName = 'Main')]
     [string]$SummaryTitle,
 
+    # Include measured durations in the Markdown report. Off by default: a
+    # committed report should not diff on every CI run, and a duration near a
+    # rounding boundary flips between two renderings of the same result.
+    [Parameter(ParameterSetName = 'Main')]
+    [switch]$IncludeTimes,
+
     # Treat ignored tests as failures.
     [Parameter(ParameterSetName = 'Main')]
     [switch]$FailOnIgnored,
@@ -231,6 +237,25 @@ if ($Version) {
 # =============================================================================
 
 $script:SuppressOutput = $Json.IsPresent
+
+# Under -Json, stdout carries one machine-readable document and nothing else.
+# In a redirected child process the host's warning output lands on the same
+# handle as stdout, so a warning would arrive stapled to the front of the JSON.
+# Warnings are diagnostics, so they are redirected to stderr rather than dropped.
+if ($script:SuppressOutput) { $WarningPreference = 'SilentlyContinue' }
+
+function Write-Diagnostic([string]$Message) {
+    <#
+    .SYNOPSIS
+        Emits a warning where the caller will see it without polluting stdout.
+    #>
+    if ($script:SuppressOutput) {
+        [Console]::Error.WriteLine("WARNING: $Message")
+    }
+    else {
+        Write-Warning $Message
+    }
+}
 
 function Write-Detail([string]$Message) {
     if ($script:SuppressOutput) { return }
@@ -346,9 +371,61 @@ function ConvertTo-InvariantNumber([string]$Value) {
     return 0.0
 }
 
+function ConvertTo-MarkdownText([string]$Value) {
+    <#
+    .SYNOPSIS
+        Escapes text that goes into Markdown prose, headings or table cells.
+
+    .DESCRIPTION
+        A Delphi generic fixture is named `TListTest<System.Integer>`, and
+        GitHub treats `<System.Integer>` as an unknown HTML tag and drops it --
+        so the fixture silently loses half its name wherever it is printed.
+        Angle brackets and ampersands are escaped; a backslash-escaped pipe is
+        left to ConvertTo-MarkdownCell, which knows it is in a table.
+    #>
+    if ([string]::IsNullOrEmpty($Value)) { return '' }
+    return $Value.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
+}
+
 function ConvertTo-MarkdownCell([string]$Value) {
     if ([string]::IsNullOrEmpty($Value)) { return '' }
-    return ($Value -replace '\|', '\|') -replace '[\r\n]+', ' '
+    $escaped = ConvertTo-MarkdownText $Value
+    return ($escaped -replace '\|', '\|') -replace '[\r\n]+', ' '
+}
+
+function Get-CodeFence([string]$Value) {
+    <#
+    .SYNOPSIS
+        Returns a backtick fence longer than any run of backticks in the text.
+
+    .DESCRIPTION
+        An assertion message that itself contains ``` closes the report's fence
+        early, and everything after it renders as prose. CommonMark allows any
+        fence of three or more backticks, so the fence grows to outrun the
+        content.
+    #>
+    $longest = 0
+    if (-not [string]::IsNullOrEmpty($Value)) {
+        foreach ($run in [regex]::Matches($Value, '`+')) {
+            if ($run.Length -gt $longest) { $longest = $run.Length }
+        }
+    }
+    $width = [math]::Max(3, $longest + 1)
+    return ('`' * $width)
+}
+
+function Format-SecondsValue([double]$Seconds) {
+    <#
+    .SYNOPSIS
+        Formats a duration with a fixed 3 decimal places, invariant culture.
+
+    .DESCRIPTION
+        Plain interpolation renders 0.0 as "0" and 0.001 as "0.001", so a
+        column of fast fixtures reads as ragged integers and a Duration cell of
+        "0 s" looks like missing data rather than "fast". Invariant, because a
+        comma decimal separator in a report is noise.
+    #>
+    return $Seconds.ToString('F3', [System.Globalization.CultureInfo]::InvariantCulture) + ' s'
 }
 
 # =============================================================================
@@ -367,14 +444,23 @@ function Get-ConfigValue([object]$Config, [string]$Key) {
 }
 
 function Read-ConfigFile([string]$Path) {
+    <#
+    .SYNOPSIS
+        Reads one config layer. Absent returns $null; present but unparseable throws.
+
+    .DESCRIPTION
+        A malformed config file used to warn and return $null, which meant every
+        setting in it silently vanished -- including a `failOnIgnored` gate, so
+        one misplaced comma could turn a red run green. A file that exists is
+        meant to be honoured, so failing to read it is an error, not a warning.
+    #>
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
     try {
         $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
         return ($raw | ConvertFrom-Json)
     }
     catch {
-        Write-Warning "Failed to parse config file: $Path -- $_"
-        return $null
+        throw "Config file exists but could not be parsed: $Path -- $($_.Exception.Message)"
     }
 }
 
@@ -433,16 +519,18 @@ function Resolve-EffectiveConfig([string]$Root, [string]$ExplicitConfigFile) {
     $homeConfig = Read-ConfigFile (Join-Path $homeDir 'delphi-test.json')
     $config = Merge-ToolConfig $config $homeConfig
 
-    # Layer 2: upward traversal (if searchParentFolders enabled)
-    $searchParents = Get-ConfigValue $config 'searchParentFolders'
-    # Check project-level config first to see if traversal is enabled
+    # Layer 2: upward traversal (if searchParentFolders enabled).
+    # The nearest layer that states a preference wins, so a project opting OUT
+    # is not overruled by the user's home config opting in. Read in increasing
+    # distance from the project: local, project, then home.
     $projectConfig = Read-ConfigFile (Join-Path $Root 'delphi-test.json')
     $localConfig   = Read-ConfigFile (Join-Path $Root 'delphi-test.local.json')
+    $searchParents = Get-ConfigValue $localConfig 'searchParentFolders'
     if ($null -eq $searchParents) {
         $searchParents = Get-ConfigValue $projectConfig 'searchParentFolders'
     }
     if ($null -eq $searchParents) {
-        $searchParents = Get-ConfigValue $localConfig 'searchParentFolders'
+        $searchParents = Get-ConfigValue $config 'searchParentFolders'
     }
 
     if ($searchParents -eq $true) {
@@ -475,13 +563,30 @@ function Resolve-EffectiveConfig([string]$Root, [string]$ExplicitConfigFile) {
     if (-not [string]::IsNullOrEmpty($ExplicitConfigFile)) {
         $explicitCfg = Read-ConfigFile $ExplicitConfigFile
         if ($null -eq $explicitCfg) {
-            Write-Error "Config file not found or invalid: $ExplicitConfigFile" -ErrorAction Continue
-            exit $ExitInvalidArguments
+            throw "Config file not found: $ExplicitConfigFile"
         }
         $config = Merge-ToolConfig $config $explicitCfg
     }
 
     return $config
+}
+
+function Resolve-ConfiguredPath([string]$Value, [string]$Root) {
+    <#
+    .SYNOPSIS
+        Resolves a path that came from a config file, against the config's root.
+
+    .DESCRIPTION
+        A path on the COMMAND LINE is relative to where the user is standing, so
+        it resolves against the current directory. A path in a CONFIG FILE is
+        relative to the project that config describes, so it resolves against
+        -RootPath. Treating the two the same made `-RootPath other/project` find
+        the config and then look for its `execute` under the caller's directory,
+        which fails as "executable not found".
+    #>
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $Value }
+    if ([System.IO.Path]::IsPathRooted($Value)) { return Resolve-FullPath $Value }
+    return Resolve-FullPath (Join-Path $Root $Value)
 }
 
 # =============================================================================
@@ -499,9 +604,19 @@ function Get-XmlArgumentPath([string]$ArgumentLine) {
         argument wins and the results path is taken from it instead.
     #>
     if ([string]::IsNullOrWhiteSpace($ArgumentLine)) { return $null }
-    if ($ArgumentLine -match '(?:^|\s)-{1,2}(?:xml|xmlfile)[:=](?:"(?<quoted>[^"]*)"|(?<bare>\S+))') {
-        if ($Matches.ContainsKey('quoted')) { return $Matches['quoted'] }
-        if ($Matches.ContainsKey('bare'))   { return $Matches['bare'] }
+    # Three shapes are all in the wild, and a path containing a space forces one
+    # of the quoted ones. They need separate alternatives: a bare-token match
+    # stops at the first space, so "-xml:the path" would yield "the" and a
+    # second -xml: would be appended beside it.
+    #   "-xml:the path"   whole argument quoted
+    #   -xml:"the path"   value quoted
+    #   -xml:plain        unquoted
+    $flag = '-{1,2}(?:xml|xmlfile)[:=]'
+    $pattern = '(?:^|\s)(?:"' + $flag + '(?<whole>[^"]*)"|' + $flag + '"(?<quoted>[^"]*)"|' + $flag + '(?<bare>[^"\s]+))'
+    if ($ArgumentLine -match $pattern) {
+        foreach ($group in 'whole', 'quoted', 'bare') {
+            if ($Matches.ContainsKey($group)) { return $Matches[$group] }
+        }
     }
     return $null
 }
@@ -604,17 +719,27 @@ function Get-IntAttribute {
 function Get-FixtureName {
     <#
     .SYNOPSIS
-        Returns the fixture an NUnit 2 <test-case> belongs to.
+        Returns the fixture a <test-case> belongs to, short name and qualified.
 
     .DESCRIPTION
         DUnitX writes the bare test name on the <test-case> and keeps the class
-        name on the enclosing <test-suite type="Fixture">, so a qualified name
+        name on the enclosing <test-suite type="Fixture">, so the association
         has to be rebuilt by walking up. The joined Namespace suites are the
         fallback for a test that is not inside a fixture suite.
+
+        Both forms are returned because they serve different jobs: the class
+        name alone reads better in a report, but two fixtures with the SAME
+        class name in different units would then merge into one row. Grouping
+        uses Key (namespace-qualified) and display uses Name, with the caller
+        falling back to Key when a short name is not unique.
+
+    .OUTPUTS
+        Hashtable with Name (short) and Key (qualified).
     #>
     param([System.Xml.XmlNode]$TestCase)
 
     $namespaceParts = [System.Collections.Generic.List[string]]::new()
+    $fixture = ''
     $node = $TestCase.ParentNode
     while ($null -ne $node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element) {
         # LocalName, not Name -- a `name` attribute shadows .Name on an adapted
@@ -622,15 +747,97 @@ function Get-FixtureName {
         if ($node.LocalName -eq 'test-suite') {
             $type = $node.GetAttribute('type')
             $name = $node.GetAttribute('name')
-            if ($type -eq 'Fixture') { return $name }
-            if ($type -eq 'Namespace' -and -not [string]::IsNullOrEmpty($name)) {
+            if ($type -eq 'Fixture' -and $fixture -eq '') { $fixture = $name }
+            elseif ($type -eq 'Namespace' -and -not [string]::IsNullOrEmpty($name)) {
                 $namespaceParts.Insert(0, $name)
             }
         }
         $node = $node.ParentNode
     }
-    if ($namespaceParts.Count -gt 0) { return ($namespaceParts -join '.') }
-    return ''
+
+    if ($fixture -ne '') {
+        $key = if ($namespaceParts.Count -gt 0) { ($namespaceParts -join '.') + '.' + $fixture } else { $fixture }
+        return @{ Name = $fixture; Key = $key }
+    }
+    if ($namespaceParts.Count -gt 0) {
+        $joined = $namespaceParts -join '.'
+        return @{ Name = $joined; Key = $joined }
+    }
+    return @{ Name = ''; Key = '' }
+}
+
+function Get-SuiteKey {
+    <#
+    .SYNOPSIS
+        Returns the namespace-qualified key for a <test-suite type="Fixture">.
+
+    .DESCRIPTION
+        Must agree with the Key that Get-FixtureName builds for the test cases
+        inside this suite, or the recorded suite time will not be found and the
+        fixture will fall back to summing its test cases.
+    #>
+    param([System.Xml.XmlNode]$Suite)
+
+    $namespaceParts = [System.Collections.Generic.List[string]]::new()
+    $node = $Suite.ParentNode
+    while ($null -ne $node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+        if ($node.LocalName -eq 'test-suite' -and $node.GetAttribute('type') -eq 'Namespace') {
+            $name = $node.GetAttribute('name')
+            if (-not [string]::IsNullOrEmpty($name)) { $namespaceParts.Insert(0, $name) }
+        }
+        $node = $node.ParentNode
+    }
+    $own = $Suite.GetAttribute('name')
+    if ($namespaceParts.Count -gt 0) { return ($namespaceParts -join '.') + '.' + $own }
+    return $own
+}
+
+function Get-SecondsSum {
+    <#
+    .SYNOPSIS
+        Sums the Seconds entry of a list of hashtables.
+
+    .DESCRIPTION
+        NOT `Measure-Object -Property Seconds`. Hashtable input for that
+        parameter only works from PowerShell 6 -- MEASURED on Windows
+        PowerShell 5.1 it raises "the value of argument Property is not valid",
+        which the caller turned into "could not read the results file". The
+        script declares #requires -Version 5.1 and the README shows a
+        powershell.exe example, so the tool was entirely non-functional there
+        for every NUnit 2 file.
+    #>
+    param([object]$Items)
+
+    $sum = 0.0
+    foreach ($item in $Items) { $sum += [double]$item.Seconds }
+    return $sum
+}
+
+function Measure-ResultCount {
+    <#
+    .SYNOPSIS
+        Counts a list of test hashtables by result bucket.
+
+    .DESCRIPTION
+        One pass instead of four `Where-Object` sweeps, and no pipeline
+        property access -- see Get-SecondsSum for why that matters on 5.1.
+        Anything DUnitX did not map to one of the three known strings counts as
+        an error rather than being dropped: an unrecognised result must not be
+        able to turn a red run green.
+    #>
+    param([object]$Items)
+
+    $counts = @{ Total = 0; Passed = 0; Failed = 0; Ignored = 0; Errors = 0 }
+    foreach ($item in $Items) {
+        $counts.Total++
+        switch ($item.Result) {
+            'Success' { $counts.Passed++ }
+            'Failure' { $counts.Failed++ }
+            'Ignored' { $counts.Ignored++ }
+            default   { $counts.Errors++ }
+        }
+    }
+    return $counts
 }
 
 function Get-NodeText {
@@ -650,11 +857,11 @@ function Read-DUnitXResultFile {
         Parses a DUnitX XML results file into counts, timings, and per-test detail.
 
     .DESCRIPTION
-        Supports the DUnitX NUnit 2 (test-results) and JUnit (testsuites)
-        loggers -- the two root elements DUnitX actually emits. Anything neither
-        passed nor ignored counts as a failure or an error, which is how DUnitX
-        itself computes AllPassed: errors, memory leaks, and warnings are all
-        failures.
+        Supports all three root elements DUnitX emits: NUnit 2 (test-results,
+        the default), NUnit 3 (test-run, opt-in since DUnitX 0b19b50 on
+        2026-12-11) and JUnit (testsuites). Anything neither passed nor ignored
+        counts as a failure or an error, which is how DUnitX itself computes
+        AllPassed: errors, memory leaks and warnings are all failures.
 
         Counts are derived from the test-case nodes themselves rather than read
         off the header, because a truncated or partially written file keeps a
@@ -662,7 +869,7 @@ function Read-DUnitXResultFile {
         the two must reconcile exactly; the caller fails the run when they do
         not, rather than averaging over the disagreement. The reconciliation
         differs by format -- NUnit 2 reports a total that EXCLUDES ignored tests
-        (TestCount - IgnoredCount) while JUnit reports one that includes them.
+        (TestCount - IgnoredCount) while NUnit 3 and JUnit include them.
 
         The document is loaded with DTD processing prohibited and no resolver:
         these files come out of a build, and an external entity reference in one
@@ -712,8 +919,10 @@ function Read-DUnitXResultFile {
                     $message = Get-NodeText -Node $node -XPath 'reason/message'
                 }
 
+                $fixtureRef = Get-FixtureName -TestCase $node
                 $tests.Add(@{
-                    Fixture    = Get-FixtureName -TestCase $node
+                    Fixture    = $fixtureRef.Name
+                    FixtureKey = $fixtureRef.Key
                     Name       = $node.GetAttribute('name')
                     Result     = $testResult
                     Seconds    = ConvertTo-InvariantNumber $node.GetAttribute('time')
@@ -729,10 +938,10 @@ function Read-DUnitXResultFile {
             # 293-test run, the test-case sum came to 0.013s against the 0.211s
             # the fixture nodes recorded.
             foreach ($suite in $root.SelectNodes("//test-suite[@type='Fixture']")) {
-                $suiteName    = $suite.GetAttribute('name')
+                $suiteKey     = (Get-SuiteKey -Suite $suite)
                 $suiteSeconds = ConvertTo-InvariantNumber $suite.GetAttribute('time')
-                if ($fixtureSeconds.ContainsKey($suiteName)) { $fixtureSeconds[$suiteName] += $suiteSeconds }
-                else { $fixtureSeconds[$suiteName] = $suiteSeconds }
+                if ($fixtureSeconds.ContainsKey($suiteKey)) { $fixtureSeconds[$suiteKey] += $suiteSeconds }
+                else { $fixtureSeconds[$suiteKey] = $suiteSeconds }
             }
 
             $headerTotal   = Get-IntAttribute $root 'total'
@@ -743,6 +952,72 @@ function Read-DUnitXResultFile {
             # NOT the assembly-level <test-suite> time: that attribute holds a
             # TIME OF DAY, not a duration (FormatDateTime('hh:nn:ss')).
             $headerSeconds = $null
+        }
+
+        'test-run' {
+            # NUnit 3, opt-in via TDUnitXNUnitFormat.NUnit3. Different result
+            # vocabulary from NUnit 2 (Passed/Failed/Warning/Skipped rather than
+            # Success/Failure/Error/Ignored), `duration` rather than `time`, and
+            # a `Warning` type with no NUnit 2 equivalent -- DUnitX's own
+            # NUnit3SuiteResult treats warnings as not-passed, so they count as
+            # errors here.
+            $resultFormat = 'NUnit3'
+
+            foreach ($node in $root.SelectNodes('//test-case')) {
+                $nativeResult = $node.GetAttribute('result')
+                $testResult = switch ($nativeResult) {
+                    'Passed'  { 'Success' }
+                    'Skipped' { 'Ignored' }
+                    'Failed'  { 'Failure' }
+                    'Warning' { 'Error' }
+                    default   { 'Error' }
+                }
+
+                $message   = ''
+                $traceText = ''
+                $failureNode = $node.SelectSingleNode('failure')
+                if ($null -ne $failureNode) {
+                    $message   = Get-NodeText -Node $failureNode -XPath 'message'
+                    $traceText = Get-NodeText -Node $failureNode -XPath 'stack-trace'
+                }
+                elseif ($testResult -eq 'Ignored') {
+                    $message = Get-NodeText -Node $node -XPath 'reason/message'
+                }
+
+                $fixtureRef = Get-FixtureName -TestCase $node
+                # NUnit 3 puts the owning class on the test-case itself, which
+                # is more reliable than walking up, so prefer it when present.
+                $className = $node.GetAttribute('classname')
+                if (-not [string]::IsNullOrEmpty($className)) {
+                    $shortName = $className.Substring($className.LastIndexOf('.') + 1)
+                    $fixtureRef = @{ Name = $shortName; Key = $className }
+                }
+
+                $tests.Add(@{
+                    Fixture    = $fixtureRef.Name
+                    FixtureKey = $fixtureRef.Key
+                    Name       = $node.GetAttribute('name')
+                    Result     = $testResult
+                    Seconds    = ConvertTo-InvariantNumber $node.GetAttribute('duration')
+                    Message    = $message
+                    StackTrace = $traceText
+                })
+            }
+
+            foreach ($suite in $root.SelectNodes("//test-suite[@type='TestFixture' or @type='Fixture']")) {
+                $suiteKey = $suite.GetAttribute('classname')
+                if ([string]::IsNullOrEmpty($suiteKey)) { $suiteKey = $suite.GetAttribute('fullname') }
+                if ([string]::IsNullOrEmpty($suiteKey)) { $suiteKey = $suite.GetAttribute('name') }
+                $suiteSeconds = ConvertTo-InvariantNumber $suite.GetAttribute('duration')
+                if ($fixtureSeconds.ContainsKey($suiteKey)) { $fixtureSeconds[$suiteKey] += $suiteSeconds }
+                else { $fixtureSeconds[$suiteKey] = $suiteSeconds }
+            }
+
+            # NUnit 3 counts everything in `total`, including skipped.
+            $headerTotal   = Get-IntAttribute $root 'total'
+            $headerIgnored = Get-IntAttribute $root 'skipped'
+            $expectedNodes = $headerTotal
+            $headerSeconds = ConvertTo-InvariantNumber $root.GetAttribute('duration')
         }
 
         'testsuites' {
@@ -774,8 +1049,10 @@ function Read-DUnitXResultFile {
                     $testResult = 'Ignored'
                 }
 
+                $className = $node.GetAttribute('classname')
                 $tests.Add(@{
-                    Fixture    = $node.GetAttribute('classname')
+                    Fixture    = $className
+                    FixtureKey = $className
                     Name       = $node.GetAttribute('name')
                     Result     = $testResult
                     Seconds    = ConvertTo-InvariantNumber $node.GetAttribute('time')
@@ -797,36 +1074,55 @@ function Read-DUnitXResultFile {
         }
 
         default {
-            throw "Not a DUnitX results file: unexpected root element <$($root.LocalName)>. Expected <test-results> (NUnit 2) or <testsuites> (JUnit)."
+            throw "Not a DUnitX results file: unexpected root element <$($root.LocalName)>. Expected <test-results> (NUnit 2), <test-run> (NUnit 3) or <testsuites> (JUnit)."
         }
     }
 
-    $passed  = @($tests | Where-Object { $_.Result -eq 'Success' }).Count
-    $failed  = @($tests | Where-Object { $_.Result -eq 'Failure' }).Count
-    $ignored = @($tests | Where-Object { $_.Result -eq 'Ignored' }).Count
-    # Anything DUnitX did not map to one of the three strings above is counted
-    # as an error rather than quietly dropped: an unrecognised result must not
-    # be able to turn a red run green.
-    $errors  = @($tests | Where-Object { $_.Result -notin 'Success', 'Failure', 'Ignored' }).Count
+    $overall = Measure-ResultCount -Items $tests
+    $passed  = $overall.Passed
+    $failed  = $overall.Failed
+    $ignored = $overall.Ignored
+    $errors  = $overall.Errors
+
+    # Group on the qualified key so two fixtures with the same class name in
+    # different units stay separate, then display the short name -- unless the
+    # short name is itself ambiguous, in which case the key is shown instead.
+    $grouped   = @{}
+    $groupOrder = [System.Collections.Generic.List[string]]::new()
+    $shortNameUses = @{}
+    foreach ($test in $tests) {
+        $key = [string]$test.FixtureKey
+        if (-not $grouped.ContainsKey($key)) {
+            $grouped[$key] = [System.Collections.Generic.List[hashtable]]::new()
+            $groupOrder.Add($key)
+            $short = [string]$test.Fixture
+            if ($shortNameUses.ContainsKey($short)) { $shortNameUses[$short]++ } else { $shortNameUses[$short] = 1 }
+        }
+        $grouped[$key].Add($test)
+    }
 
     $fixtures = [System.Collections.Generic.List[hashtable]]::new()
-    foreach ($group in ($tests | Group-Object -Property { $_.Fixture } | Sort-Object -Property Name)) {
-        $items = @($group.Group)
+    foreach ($key in ($groupOrder | Sort-Object)) {
+        $items = $grouped[$key]
         # A test outside any fixture suite, or a JUnit run, has no matching
         # recorded suite time, so its group falls back to its test-case sum.
-        $groupSeconds = if ($fixtureSeconds.ContainsKey($group.Name)) {
-            $fixtureSeconds[$group.Name]
+        $groupSeconds = if ($fixtureSeconds.ContainsKey($key)) {
+            $fixtureSeconds[$key]
         }
         else {
-            [double](($items | Measure-Object -Property Seconds -Sum).Sum)
+            Get-SecondsSum -Items $items
         }
+        $short = [string]$items[0].Fixture
+        $displayName = if ($shortNameUses[$short] -gt 1) { $key } else { $short }
+        $groupCounts = Measure-ResultCount -Items $items
         $fixtures.Add(@{
-            Name    = $group.Name
-            Total   = $items.Count
-            Passed  = @($items | Where-Object { $_.Result -eq 'Success' }).Count
-            Failed  = @($items | Where-Object { $_.Result -eq 'Failure' }).Count
-            Errors  = @($items | Where-Object { $_.Result -notin 'Success', 'Failure', 'Ignored' }).Count
-            Ignored = @($items | Where-Object { $_.Result -eq 'Ignored' }).Count
+            Name    = $displayName
+            Key     = $key
+            Total   = $groupCounts.Total
+            Passed  = $groupCounts.Passed
+            Failed  = $groupCounts.Failed
+            Errors  = $groupCounts.Errors
+            Ignored = $groupCounts.Ignored
             Seconds = [math]::Round($groupSeconds, 3)
         })
     }
@@ -836,7 +1132,7 @@ function Read-DUnitXResultFile {
         $durationSeconds = [math]::Round($headerSeconds, 3)
     }
     elseif ($fixtures.Count -gt 0) {
-        $durationSeconds = [math]::Round(([double](($fixtures | Measure-Object -Property Seconds -Sum).Sum)), 3)
+        $durationSeconds = [math]::Round((Get-SecondsSum -Items $fixtures), 3)
     }
 
     return @{
@@ -867,7 +1163,11 @@ function Get-BadgeMessage {
     .SYNOPSIS
         Builds the right-hand badge text for a status and its counts.
     #>
-    param([string]$Status, [hashtable]$Counts)
+    param(
+        [string]$Status,
+        [hashtable]$Counts,
+        [bool]$TreatIgnoredAsFailure
+    )
 
     switch ($Status) {
         'error'     { return 'error' }
@@ -877,7 +1177,12 @@ function Get-BadgeMessage {
     if ($Counts.Failed -gt 0)  { $parts += "$($Counts.Failed) failed" }
     if ($Counts.Errors -gt 0)  { $parts += "$($Counts.Errors) errored" }
     if ($Counts.Passed -gt 0)  { $parts += "$($Counts.Passed) passed" }
-    if ($Counts.Ignored -gt 0) { $parts += "$($Counts.Ignored) ignored" }
+    if ($Counts.Ignored -gt 0) {
+        # Under -FailOnIgnored a skipped test IS the failure, so it must not be
+        # reported in the same neutral breath as the passes -- a red badge
+        # reading "6 passed, 1 ignored" explains nothing.
+        $parts += if ($TreatIgnoredAsFailure) { "$($Counts.Ignored) ignored (failed)" } else { "$($Counts.Ignored) ignored" }
+    }
     if ($parts.Count -eq 0) { return 'no tests' }
     return $parts -join ', '
 }
@@ -1009,12 +1314,20 @@ function Update-ReadmeBadge {
 
     if (-not [System.IO.File]::Exists($Path)) { return "README file not found: $Path" }
 
-    $bytes   = [System.IO.File]::ReadAllBytes($Path)
-    $hasBom  = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
-    $offset  = if ($hasBom) { 3 } else { 0 }
-    # Strict decoding: throw on a file that is not UTF-8 rather than corrupt it.
-    $strict  = [System.Text.UTF8Encoding]::new($false, $true)
-    $content = $strict.GetString($bytes, $offset, $bytes.Length - $offset)
+    $bytes  = [System.IO.File]::ReadAllBytes($Path)
+    $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    $offset = if ($hasBom) { 3 } else { 0 }
+    # Strict decoding: refuse a file that is not UTF-8 rather than corrupt it.
+    # Returned as a message, not thrown, so it reports as a README problem
+    # (exit 7) instead of an unexpected error (exit 1) -- the caller can act on
+    # the first and can only shrug at the second.
+    $strict = [System.Text.UTF8Encoding]::new($false, $true)
+    try {
+        $content = $strict.GetString($bytes, $offset, $bytes.Length - $offset)
+    }
+    catch {
+        return "README file is not valid UTF-8, refusing to rewrite it: $Path"
+    }
 
     $pattern = '(?<=!\[' + [regex]::Escape($BadgeLabel).Replace(']', '\]') + '\]\()[^\s)]*'
     $found   = [regex]::Matches($content, $pattern)
@@ -1035,6 +1348,47 @@ function Update-ReadmeBadge {
 # Markdown report
 # =============================================================================
 
+function New-StatusOnlyMarkdown {
+    <#
+    .SYNOPSIS
+        Builds a report for a run whose results could not be trusted.
+
+    .DESCRIPTION
+        Replaces, rather than leaves, a previous report. Detail taken from a
+        file that did not reconcile would be misleading, but leaving the last
+        good report in place next to a red badge is worse: it keeps asserting a
+        verdict that no longer holds.
+    #>
+    param(
+        [string]$Title,
+        [string]$Status,
+        [string]$Reason
+    )
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add("# $(ConvertTo-MarkdownText $Title)")
+    $lines.Add('')
+    $verdict = switch ($Status) {
+        'noresults' { 'NO RESULTS' }
+        'notests'   { 'NO TESTS' }
+        default     { 'ERROR' }
+    }
+    $lines.Add("**$verdict** -- this run produced no trustworthy results, so no test detail is reported.")
+    $lines.Add('')
+    if (-not [string]::IsNullOrWhiteSpace($Reason)) {
+        $fence = Get-CodeFence $Reason
+        $lines.Add("${fence}text")
+        $lines.Add($Reason)
+        $lines.Add($fence)
+        $lines.Add('')
+    }
+    $lines.Add('---')
+    $lines.Add('')
+    $lines.Add("Generated by ``$($script:ToolName) $($script:ToolVersion)``.")
+    $lines.Add('')
+    return (($lines -join "`n") + "`n")
+}
+
 function New-TestSummaryMarkdown {
     <#
     .SYNOPSIS
@@ -1046,25 +1400,48 @@ function New-TestSummaryMarkdown {
         detailed  totals table + failed tests (with stack traces) + per-fixture
                   rollup + ignored tests
 
-        The footer deliberately carries no timestamp. The report is meant to be
-        committed, and a generation time would make every CI run a diff.
+        The footer carries no timestamp and, by default, the report carries no
+        durations either. The report is meant to be committed, and anything that
+        changes between two identical runs makes every CI run a diff -- a
+        generation time always does, and measured times do whenever they land
+        near a rounding boundary. -IncludeTimes puts them back.
+
+        The verdict comes from the CALLER's status, not from recomputing it
+        here: -FailOnIgnored can make a run with zero failures a failing run,
+        and a report headed PASSED beside a red badge and exit code 5 is worse
+        than no report.
     #>
     param(
         [string]$Title,
         [hashtable]$Results,
-        [string]$Level
+        [string]$Level,
+        [string]$Status = '',
+        [switch]$IncludeTimes
     )
 
     $lines = [System.Collections.Generic.List[string]]::new()
-    $lines.Add("# $Title")
+    $lines.Add("# $(ConvertTo-MarkdownText $Title)")
     $lines.Add('')
 
-    $status = if (($Results.Failed + $Results.Errors) -gt 0) { 'FAILED' } else { 'PASSED' }
-    $lines.Add("**$status** -- $($Results.Passed) of $($Results.Executed) executed tests passed.")
+    $verdict = switch ($Status) {
+        'passing' { 'PASSED' }
+        'failing' { 'FAILED' }
+        'notests' { 'NO TESTS' }
+        ''        { if (($Results.Failed + $Results.Errors) -gt 0) { 'FAILED' } else { 'PASSED' } }
+        default   { $Status.ToUpperInvariant() }
+    }
+    $lines.Add("**$verdict** -- $($Results.Passed) of $($Results.Executed) executed tests passed.")
     $lines.Add('')
-    $lines.Add('| Total | Passed | Failed | Errors | Ignored | Duration |')
-    $lines.Add('|------:|-------:|-------:|-------:|--------:|---------:|')
-    $lines.Add("| $($Results.Total) | $($Results.Passed) | $($Results.Failed) | $($Results.Errors) | $($Results.Ignored) | $($Results.DurationSeconds) s |")
+    if ($IncludeTimes) {
+        $lines.Add('| Total | Passed | Failed | Errors | Ignored | Duration |')
+        $lines.Add('|------:|-------:|-------:|-------:|--------:|---------:|')
+        $lines.Add("| $($Results.Total) | $($Results.Passed) | $($Results.Failed) | $($Results.Errors) | $($Results.Ignored) | $(Format-SecondsValue $Results.DurationSeconds) |")
+    }
+    else {
+        $lines.Add('| Total | Passed | Failed | Errors | Ignored |')
+        $lines.Add('|------:|-------:|-------:|-------:|--------:|')
+        $lines.Add("| $($Results.Total) | $($Results.Passed) | $($Results.Failed) | $($Results.Errors) | $($Results.Ignored) |")
+    }
     $lines.Add('')
 
     if ($Level -in 'summary', 'detailed') {
@@ -1074,22 +1451,24 @@ function New-TestSummaryMarkdown {
             $lines.Add('')
             foreach ($test in $failing) {
                 $qualified = if ([string]::IsNullOrEmpty($test.Fixture)) { $test.Name } else { "$($test.Fixture).$($test.Name)" }
-                $lines.Add("### $qualified")
+                $lines.Add("### $(ConvertTo-MarkdownText $qualified)")
                 $lines.Add('')
                 $lines.Add("Result: ``$($test.Result)``")
                 $lines.Add('')
                 if (-not [string]::IsNullOrWhiteSpace($test.Message)) {
-                    $lines.Add('```text')
+                    $fence = Get-CodeFence $test.Message
+                    $lines.Add("${fence}text")
                     $lines.Add($test.Message)
-                    $lines.Add('```')
+                    $lines.Add($fence)
                     $lines.Add('')
                 }
                 if ($Level -eq 'detailed' -and -not [string]::IsNullOrWhiteSpace($test.StackTrace)) {
+                    $fence = Get-CodeFence $test.StackTrace
                     $lines.Add('<details><summary>Stack trace</summary>')
                     $lines.Add('')
-                    $lines.Add('```text')
+                    $lines.Add("${fence}text")
                     $lines.Add($test.StackTrace)
-                    $lines.Add('```')
+                    $lines.Add($fence)
                     $lines.Add('')
                     $lines.Add('</details>')
                     $lines.Add('')
@@ -1102,10 +1481,18 @@ function New-TestSummaryMarkdown {
         if ($Results.Fixtures.Count -gt 0) {
             $lines.Add("<details><summary>Per-fixture results ($($Results.Fixtures.Count))</summary>")
             $lines.Add('')
-            $lines.Add('| Fixture | Tests | Passed | Failed | Errors | Ignored | Time (s) |')
-            $lines.Add('|---------|------:|-------:|-------:|-------:|--------:|---------:|')
+            if ($IncludeTimes) {
+                $lines.Add('| Fixture | Tests | Passed | Failed | Errors | Ignored | Time |')
+                $lines.Add('|---------|------:|-------:|-------:|-------:|--------:|-----:|')
+            }
+            else {
+                $lines.Add('| Fixture | Tests | Passed | Failed | Errors | Ignored |')
+                $lines.Add('|---------|------:|-------:|-------:|-------:|--------:|')
+            }
             foreach ($fixture in $Results.Fixtures) {
-                $lines.Add("| $(ConvertTo-MarkdownCell $fixture.Name) | $($fixture.Total) | $($fixture.Passed) | $($fixture.Failed) | $($fixture.Errors) | $($fixture.Ignored) | $($fixture.Seconds) |")
+                $row = "| $(ConvertTo-MarkdownCell $fixture.Name) | $($fixture.Total) | $($fixture.Passed) | $($fixture.Failed) | $($fixture.Errors) | $($fixture.Ignored) |"
+                if ($IncludeTimes) { $row += " $(Format-SecondsValue $fixture.Seconds) |" }
+                $lines.Add($row)
             }
             $lines.Add('')
             $lines.Add('</details>')
@@ -1179,41 +1566,111 @@ function Write-ResultFile {
     }
 }
 
+function Exit-WithError {
+    <#
+    .SYNOPSIS
+        Reports a terminal problem on every configured channel, then exits.
+
+    .DESCRIPTION
+        The early-exit paths used to skip the JSON document, so `-Json` emitted
+        nothing at all for a bad argument and a consumer had only an exit code
+        to go on. The document is the contract; it is published here too.
+    #>
+    param([string]$Message, [int]$Code)
+
+    $result.error = $Message
+    Write-Error $Message -ErrorAction Continue
+    Write-ResultFile $result (Resolve-FullPath $OutputFile)
+    if ($Json) { Write-Output ($result | ConvertTo-Json -Depth 6) }
+    exit $Code
+}
+
 try {
 
     $root = Resolve-ToolRoot $RootPath
     $effectiveConfig = Resolve-EffectiveConfig -Root $root -ExplicitConfigFile $ConfigFile
 
-    # CLI wins over every config layer: anything the caller did not bind falls
-    # back to the merged config, and then to the parameter default.
-    foreach ($mapping in @(
-            @{ Param = 'Execute';      Key = 'execute' }
-            @{ Param = 'ResultsFile';  Key = 'resultsFile' }
-            @{ Param = 'Arguments';    Key = 'arguments' }
-            @{ Param = 'Badge';        Key = 'badge' }
-            @{ Param = 'BadgeLabel';   Key = 'badgeLabel' }
-            @{ Param = 'Readme';       Key = 'readme' }
-            @{ Param = 'Summary';      Key = 'summary' }
-            @{ Param = 'SummaryLevel'; Key = 'summaryLevel' }
-            @{ Param = 'SummaryTitle'; Key = 'summaryTitle' }
-            @{ Param = 'OutputLevel';  Key = 'outputLevel' }
-        )) {
-        if (-not $PSBoundParameters.ContainsKey($mapping.Param)) {
-            $configured = Get-ConfigValue $effectiveConfig $mapping.Key
-            if ($null -ne $configured -and -not [string]::IsNullOrEmpty([string]$configured)) {
-                Set-Variable -Name $mapping.Param -Value ([string]$configured)
-            }
-        }
+    # -------------------------------------------------------------------------
+    # Apply the config layers under the CLI
+    # -------------------------------------------------------------------------
+    #
+    # -WhatIf:$false on every Set-Variable. Set-Variable supports ShouldProcess,
+    # so under -WhatIf it would otherwise print "What if: Performing the
+    # operation Set variable" and NOT set the value -- which both broke config
+    # under -WhatIf entirely and put a prose line on stdout ahead of the JSON,
+    # the exact thing the ShouldProcess bypass further down exists to prevent.
+    function Set-FromConfig([string]$Name, [object]$Value) {
+        Set-Variable -Name $Name -Value $Value -Scope 1 -WhatIf:$false -Confirm:$false
     }
+
+    # INPUTS are special. `execute` and `resultsFile` do not merely configure a
+    # run, they decide WHICH run happens -- so a config `execute` must not turn
+    # an explicit `-ResultsFile` (documented as running nothing) into a run that
+    # deletes and overwrites that very file. Once the caller has named an input
+    # on the command line, the config supplies no input at all.
+    $cliNamedExecute = $PSBoundParameters.ContainsKey('Execute') -and -not [string]::IsNullOrWhiteSpace($Execute)
+    $cliNamedResults = $PSBoundParameters.ContainsKey('ResultsFile') -and -not [string]::IsNullOrWhiteSpace($ResultsFile)
+    $cliNamedInput   = $cliNamedExecute -or $cliNamedResults
+
+    foreach ($mapping in @(
+            @{ Param = 'Execute';      Key = 'execute';      Kind = 'input' }
+            @{ Param = 'ResultsFile';  Key = 'resultsFile';  Kind = 'input' }
+            @{ Param = 'Badge';        Key = 'badge';         Kind = 'path' }
+            @{ Param = 'BadgeLabel';   Key = 'badgeLabel';    Kind = 'plain' }
+            @{ Param = 'Readme';       Key = 'readme';        Kind = 'path' }
+            @{ Param = 'Summary';      Key = 'summary';       Kind = 'path' }
+            @{ Param = 'SummaryLevel'; Key = 'summaryLevel';  Kind = 'plain'; Allowed = @('compact', 'summary', 'detailed') }
+            @{ Param = 'SummaryTitle'; Key = 'summaryTitle';  Kind = 'plain' }
+            @{ Param = 'OutputLevel';  Key = 'outputLevel';   Kind = 'plain'; Allowed = @('detailed', 'summary', 'quiet') }
+        )) {
+        if ($PSBoundParameters.ContainsKey($mapping.Param)) { continue }
+        if ($mapping.Kind -eq 'input' -and $cliNamedInput) { continue }
+
+        $configured = Get-ConfigValue $effectiveConfig $mapping.Key
+        if ($null -eq $configured -or [string]::IsNullOrEmpty([string]$configured)) { continue }
+
+        # Validated BEFORE the assignment, not after. A parameter carrying
+        # [ValidateSet] re-runs that validation when the variable is assigned
+        # and throws a ValidationMetadataException, which is NOT an
+        # ArgumentException -- so a bad config value surfaced as an unexpected
+        # error (exit 1) instead of the bad input it is (exit 2).
+        if ($mapping.ContainsKey('Allowed') -and ([string]$configured) -notin $mapping.Allowed) {
+            throw [System.ArgumentException]::new("Config $($mapping.Key) must be one of: $($mapping.Allowed -join ', '). Got '$configured'.")
+        }
+
+        # A path from a config file is relative to the project that config
+        # describes, not to wherever the caller happens to be standing.
+        $value = if ($mapping.Kind -in 'input', 'path') {
+            Resolve-ConfiguredPath ([string]$configured) $root
+        }
+        else {
+            [string]$configured
+        }
+        Set-FromConfig $mapping.Param $value
+    }
+
     if (-not $PSBoundParameters.ContainsKey('TimeoutSeconds')) {
         $configuredTimeout = Get-ConfigValue $effectiveConfig 'timeoutSeconds'
-        if ($null -ne $configuredTimeout) { $TimeoutSeconds = [int]$configuredTimeout }
+        if ($null -ne $configuredTimeout) {
+            # Validated here rather than left to the assignment: a parameter
+            # carrying [ValidateRange] throws on assignment, and an unhandled
+            # throw exits 1 (unexpected) when the honest answer is 2 (bad input).
+            $parsedTimeout = 0
+            if (-not [int]::TryParse([string]$configuredTimeout, [ref]$parsedTimeout) -or
+                $parsedTimeout -lt 1 -or $parsedTimeout -gt 2147483) {
+                throw [System.ArgumentException]::new("Config timeoutSeconds must be a whole number between 1 and 2147483, got '$configuredTimeout'.")
+            }
+            Set-FromConfig 'TimeoutSeconds' $parsedTimeout
+        }
     }
-    if (-not $PSBoundParameters.ContainsKey('FailOnIgnored')) {
-        if ((Get-ConfigValue $effectiveConfig 'failOnIgnored') -eq $true) { $FailOnIgnored = [switch]$true }
-    }
-    if (-not $PSBoundParameters.ContainsKey('AllowFailure')) {
-        if ((Get-ConfigValue $effectiveConfig 'allowFailure') -eq $true) { $AllowFailure = [switch]$true }
+    foreach ($flag in @(
+            @{ Param = 'FailOnIgnored'; Key = 'failOnIgnored' }
+            @{ Param = 'AllowFailure';  Key = 'allowFailure' }
+            @{ Param = 'IncludeTimes';  Key = 'includeTimes' }
+        )) {
+        if (-not $PSBoundParameters.ContainsKey($flag.Param)) {
+            if ((Get-ConfigValue $effectiveConfig $flag.Key) -eq $true) { Set-FromConfig $flag.Param ([switch]$true) }
+        }
     }
 
     # -ShowConfig: display merged config and exit
@@ -1235,20 +1692,14 @@ try {
     $runTests   = -not [string]::IsNullOrWhiteSpace($Execute)
     $hasResults = -not [string]::IsNullOrWhiteSpace($ResultsFile)
     if (-not $runTests -and -not $hasResults) {
-        $result.error = 'Specify -Execute <test.exe> to run a test executable, or -ResultsFile <results.xml> to report on an existing results file.'
-        Write-Error $result.error -ErrorAction Continue
-        Write-ResultFile $result (Resolve-FullPath $OutputFile)
-        exit $ExitInvalidArguments
+        Exit-WithError 'Specify -Execute <test.exe> to run a test executable, or -ResultsFile <results.xml> to report on an existing results file.' $ExitInvalidArguments
     }
 
     $badgeExtension = ''
     if (-not [string]::IsNullOrWhiteSpace($Badge)) {
         $badgeExtension = [System.IO.Path]::GetExtension($Badge).ToLowerInvariant()
         if ($badgeExtension -notin @('.svg', '.json')) {
-            $result.error = "Badge file must end in .svg or .json: $Badge"
-            Write-Error $result.error -ErrorAction Continue
-            Write-ResultFile $result (Resolve-FullPath $OutputFile)
-            exit $ExitInvalidArguments
+            Exit-WithError "Badge file must end in .svg or .json: $Badge" $ExitInvalidArguments
         }
     }
 
@@ -1256,10 +1707,22 @@ try {
     # Work out where the results live
     # -------------------------------------------------------------------------
 
-    $executePath  = if ($runTests) { Resolve-FullPath $Execute } else { '' }
-    $argumentLine = $Arguments
-    if ([string]::IsNullOrEmpty($argumentLine) -and -not [string]::IsNullOrEmpty($env:DELPHI_TEST_ARGS)) {
-        $argumentLine = $env:DELPHI_TEST_ARGS
+    $executePath = if ($runTests) { Resolve-FullPath $Execute } else { '' }
+
+    # Arguments precedence is CLI > DELPHI_TEST_ARGS > config, and is resolved
+    # here rather than in the config loop above so the order is explicit. The
+    # environment variable has to outrank the config: it is how a CI wrapper
+    # hands pipeline arguments to the tool (matching DELPHI_COVERAGE_ARGS in
+    # delphi-powershell-ci), so a delphi-test.json sitting in the repo must not
+    # silently replace what the pipeline asked for.
+    $argumentLine = if ($PSBoundParameters.ContainsKey('Arguments') -and -not [string]::IsNullOrEmpty($Arguments)) {
+        $Arguments
+    }
+    elseif (-not [string]::IsNullOrEmpty($env:DELPHI_TEST_ARGS)) {
+        $env:DELPHI_TEST_ARGS
+    }
+    else {
+        [string](Get-ConfigValue $effectiveConfig 'arguments')
     }
     $xmlFromArgument = Get-XmlArgumentPath $argumentLine
 
@@ -1267,7 +1730,7 @@ try {
         # An -xml: in -Arguments is authoritative; appending a second one would
         # be ambiguous, so -ResultsFile is reported as ignored rather than merged.
         if ($hasResults) {
-            Write-Warning "-ResultsFile is ignored because -Arguments already supplies an -xml: argument ($xmlFromArgument)."
+            Write-Diagnostic "-ResultsFile is ignored because -Arguments already supplies an -xml: argument ($xmlFromArgument)."
         }
         $resultsPath = Resolve-FullPath $xmlFromArgument
     }
@@ -1460,7 +1923,7 @@ try {
     # Publish
     # -------------------------------------------------------------------------
 
-    $message = Get-BadgeMessage -Status $status -Counts $counts
+    $message = Get-BadgeMessage -Status $status -Counts $counts -TreatIgnoredAsFailure ([bool]$FailOnIgnored)
     $color   = Get-BadgeColor   -Status $status -Counts $counts
     $url     = New-BadgeUrl -BadgeLabel $BadgeLabel -Message $message -ColorName $color.Name
 
@@ -1494,12 +1957,15 @@ try {
 
     # The badge is published for EVERY outcome, including the bad ones, so that
     # a previous green badge cannot survive a run that failed to confirm itself.
-    # The report is different: it is per-test detail, and detail read out of a
-    # file that did not reconcile is worse than no report at all. It is written
-    # only when the results were read AND reconciled -- note that a truncated
-    # file still populates $counts, so this cannot be a count test.
+    # The report gets the same treatment, for the same reason: leaving
+    # yesterday's report saying PASSED next to today's red badge is the stale
+    # green problem wearing a different hat. What changes is the CONTENT --
+    # per-test detail read out of a file that did not reconcile is worse than
+    # none, so an untrusted run writes a short report that states the status and
+    # the reason and nothing else. Note a truncated file still populates
+    # $counts, so trust cannot be inferred from a count.
     $resultsTrusted = $status -in 'passing', 'failing'
-    if (-not [string]::IsNullOrWhiteSpace($Summary) -and $resultsTrusted -and $counts.Total -gt 0) {
+    if (-not [string]::IsNullOrWhiteSpace($Summary)) {
         $summaryHeading = if (-not [string]::IsNullOrWhiteSpace($SummaryTitle)) {
             $SummaryTitle
         }
@@ -1509,8 +1975,15 @@ try {
         else {
             "Test Results -- $([System.IO.Path]::GetFileName($resultsPath))"
         }
-        $markdown = New-TestSummaryMarkdown -Title $summaryHeading -Results $counts -Level $SummaryLevel
-        $written  = Write-TextFile -Path $summaryPath -Content $markdown
+
+        $markdown = if ($resultsTrusted -and $counts.Total -gt 0) {
+            New-TestSummaryMarkdown -Title $summaryHeading -Results $counts -Level $SummaryLevel `
+                -Status $status -IncludeTimes:$IncludeTimes
+        }
+        else {
+            New-StatusOnlyMarkdown -Title $summaryHeading -Status $status -Reason $problem
+        }
+        $written = Write-TextFile -Path $summaryPath -Content $markdown
         Write-Detail "Summary $(if ($written) { 'written' } else { 'unchanged' }): $Summary"
     }
 
@@ -1586,9 +2059,18 @@ try {
 
 }
 catch {
-    Write-Error $_.Exception.Message -ErrorAction Continue
+    # Bad input is the caller's to fix and gets exit 2; anything else is ours
+    # and gets exit 1. Config problems arrive here because they are detected
+    # inside Resolve-EffectiveConfig, before there is anything to report on.
+    $message = $_.Exception.Message
+    $isBadInput = $_.Exception -is [System.ArgumentException] -or
+                  $message -like 'Config file*'
+    $code = if ($isBadInput) { $ExitInvalidArguments } else { $ExitUnexpectedError }
+
+    Write-Error $message -ErrorAction Continue
     $result.ok    = $false
-    $result.error = $_.Exception.Message
+    $result.error = $message
     Write-ResultFile $result (Resolve-FullPath $OutputFile)
-    exit $ExitUnexpectedError
+    if ($Json) { Write-Output ($result | ConvertTo-Json -Depth 6) }
+    exit $code
 }

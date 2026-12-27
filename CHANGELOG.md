@@ -6,6 +6,70 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+Findings from an external review of 0.1.0, each reproduced before being fixed
+and each re-broken afterwards to confirm a test fails.
+
+- **A config `execute` no longer hijacks a report-only run.** With
+  `{"execute": ...}` in `delphi-test.json`, `-ResultsFile saved.xml` -- which is
+  documented as running nothing -- ran the executable, DELETED `saved.xml` and
+  overwrote it, reporting "4 passed" for a file that recorded 3 failures. Inputs
+  are now taken from config only when the command line names none.
+- **Windows PowerShell 5.1 works at all.** Hashtable input to
+  `Measure-Object -Property` requires PowerShell 6, so reading any NUnit 2
+  results file failed with "the value of argument Property is not valid" and
+  every 5.1 run reported no usable results. Sums are now explicit loops, and CI
+  gained a `windows-latest` job that exercises every fixture under
+  `powershell.exe` -- the gap that let this through, since the Pester suite
+  requires pwsh.
+- **`-WhatIf` no longer discards the config file.** `Set-Variable` supports
+  ShouldProcess, so under `-WhatIf` config values were not applied and a
+  "What if: Set variable" line was printed -- onto stdout, ahead of the JSON
+  document, defeating the ShouldProcess bypass that exists to prevent exactly
+  that.
+- **`DELPHI_TEST_ARGS` now outranks a config `arguments`.** The environment
+  variable was only read when `-Arguments` was still empty, by which point the
+  config had filled it, so a repo config silently replaced the arguments a CI
+  wrapper passed in.
+- **NUnit 3 results are parsed, not rejected.** DUnitX gained an opt-in
+  `<test-run>` format upstream on 2026-12-11 (0b19b50); the parser rejected it
+  and the documentation asserted it did not exist.
+- **The report verdict matches the run.** Under `-FailOnIgnored` the run exited
+  5 with a red badge while the report said PASSED. The badge message no longer
+  reads "6 passed, 1 ignored" in red either.
+- **An untrusted run replaces its report** with a short status note instead of
+  leaving the previous verdict standing beside a red badge.
+- **Durations are opt-in** (`-IncludeTimes`). They changed between identical
+  runs, so a committed report diffed on every CI run -- the thing dropping the
+  timestamp was meant to prevent. Times now render to a fixed 3 decimals, so a
+  fast fixture reads `0.000 s` rather than a bare `0`.
+- **Config paths resolve against `-RootPath`**, not the caller's directory, so
+  `-RootPath other/project` no longer reports "executable not found" for a valid
+  config.
+- **A config file that exists but cannot be parsed exits 2** instead of warning
+  and continuing with its settings silently dropped -- which could remove a
+  `failOnIgnored` gate and turn a red run green. Out-of-range config values exit
+  2 rather than 1.
+- **Markdown escaping.** A generic fixture name such as
+  `TListTest<System.Integer>` reached headings and table cells unescaped, so
+  GitHub dropped `<System.Integer>` as an unknown tag; an assertion message
+  containing a code fence ended the report's own fence early.
+- `-Json` now emits the result document on every path, including invalid
+  arguments, and warnings are redirected to stderr so they cannot precede it.
+- `searchParentFolders` is read from the nearest layer that states a
+  preference, so a project opting out is not overruled by the home config.
+- Two fixtures sharing a class name in different units no longer merge into one
+  row; grouping is namespace-qualified and the qualified name is displayed when
+  the short one is ambiguous.
+- `"-xml:C:\a b\r.xml"` quoted as a whole argument is recognised instead of
+  having a second `-xml:` appended beside it.
+- A README that is not valid UTF-8 reports as a README problem (exit 7) rather
+  than an unexpected error (exit 1).
+- The "stale file cannot be removed" test is skipped off Windows: it relies on a
+  mandatory file lock, and on Linux -- especially as root -- the delete succeeds
+  and the fallback never engages.
+
 ---
 
 ## [0.1.0] - Unreleased

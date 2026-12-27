@@ -19,18 +19,18 @@ Describe 'Get-BadgeMessage' {
     }
 
     It 'names only the counts that are non-zero' {
-        Get-BadgeMessage -Status 'passing' -Counts (Get-ResultCount -Passed 293) | Should -Be '293 passed'
-        Get-BadgeMessage -Status 'passing' -Counts (Get-ResultCount -Passed 291 -Ignored 2) | Should -Be '291 passed, 2 ignored'
-        Get-BadgeMessage -Status 'failing' -Counts (Get-ResultCount -Passed 291 -Failed 2) | Should -Be '2 failed, 291 passed'
+        Get-BadgeMessage -Status 'passing' -TreatIgnoredAsFailure $false -Counts (Get-ResultCount -Passed 293) | Should -Be '293 passed'
+        Get-BadgeMessage -Status 'passing' -TreatIgnoredAsFailure $false -Counts (Get-ResultCount -Passed 291 -Ignored 2) | Should -Be '291 passed, 2 ignored'
+        Get-BadgeMessage -Status 'failing' -TreatIgnoredAsFailure $false -Counts (Get-ResultCount -Passed 291 -Failed 2) | Should -Be '2 failed, 291 passed'
     }
 
     It 'distinguishes errors from failures' {
-        Get-BadgeMessage -Status 'failing' -Counts (Get-ResultCount -Passed 290 -Failed 2 -Errors 1) |
+        Get-BadgeMessage -Status 'failing' -TreatIgnoredAsFailure $false -Counts (Get-ResultCount -Passed 290 -Failed 2 -Errors 1) |
             Should -Be '2 failed, 1 errored, 290 passed'
     }
 
     It 'leads with the bad news' {
-        $message = Get-BadgeMessage -Status 'failing' -Counts (Get-ResultCount -Passed 290 -Failed 2 -Errors 1 -Ignored 3)
+        $message = Get-BadgeMessage -Status 'failing' -TreatIgnoredAsFailure $false -Counts (Get-ResultCount -Passed 290 -Failed 2 -Errors 1 -Ignored 3)
         $message | Should -BeLike '2 failed*'
     }
 
@@ -39,11 +39,19 @@ Describe 'Get-BadgeMessage' {
         @{ Status = 'noresults'; Expected = 'no results' }
     ) {
         # A run that could not be confirmed must never publish a green count.
-        Get-BadgeMessage -Status $Status -Counts (Get-ResultCount -Passed 293) | Should -Be $Expected
+        Get-BadgeMessage -Status $Status -TreatIgnoredAsFailure $false -Counts (Get-ResultCount -Passed 293) | Should -Be $Expected
     }
 
     It 'says so when there were no tests at all' {
-        Get-BadgeMessage -Status 'notests' -Counts (Get-ResultCount) | Should -Be 'no tests'
+        Get-BadgeMessage -Status 'notests' -TreatIgnoredAsFailure $false -Counts (Get-ResultCount) | Should -Be 'no tests'
+    }
+
+    It 'marks the ignored count as the failure under -FailOnIgnored' {
+        # A red badge reading "6 passed, 1 ignored" explains nothing: the colour
+        # and the message have to agree about what went wrong.
+        $counts = Get-ResultCount -Passed 6 -Ignored 1
+        Get-BadgeMessage -Status 'failing' -Counts $counts -TreatIgnoredAsFailure $true  | Should -Be '6 passed, 1 ignored (failed)'
+        Get-BadgeMessage -Status 'passing' -Counts $counts -TreatIgnoredAsFailure $false | Should -Be '6 passed, 1 ignored'
     }
 }
 

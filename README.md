@@ -1,14 +1,21 @@
 # delphi-test
 
+![delphi-test logo](https://continuous-delphi.github.io/assets/logos/delphi-test-480x270.png)
+
 <!-- Badges -->
+[![Delphi](https://img.shields.io/badge/delphi-red)](https://www.embarcadero.com/products/delphi)
 [![CI](https://github.com/continuous-delphi/delphi-test/actions/workflows/ci.yml/badge.svg)](https://github.com/continuous-delphi/delphi-test/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Continuous Delphi](https://img.shields.io/badge/org-continuous--delphi-red)](https://github.com/continuous-delphi)
+
 
 A PowerShell utility that runs a DUnitX test executable, reads the XML results
 it produces, and turns the run into CI artifacts: a console summary, a README
 badge, a Markdown report, and a structured JSON result.
 
-Part of [Continuous-Delphi](https://github.com/continuous-delphi):
-Focused on strengthening Delphi's continued success.
+Designed for use as a standalone command or as a bundled tool inside
+[delphi-powershell-ci](https://github.com/continuous-delphi/delphi-powershell-ci).
+
 
 ---
 
@@ -76,6 +83,7 @@ previous green badge can never survive a run that failed to confirm itself.
 | `-Summary` | string | | Markdown report output path. |
 | `-SummaryLevel` | string | `detailed` | Report detail: `compact`, `summary`, `detailed`. |
 | `-SummaryTitle` | string | exe / results file name | Heading for the Markdown report. |
+| `-IncludeTimes` | switch | | Put measured durations in the Markdown report. Off by default so a committed report does not diff on every run. |
 | `-FailOnIgnored` | switch | | Treat ignored tests as failures. |
 | `-AllowFailure` | switch | | Exit 0 on recorded test failures, once everything is published. |
 | `-OutputFile` | string | | Structured JSON result file for CI integration. |
@@ -107,6 +115,11 @@ pwsh -File source/delphi-test.ps1 -Execute MyApp.Tests.exe
 
 Dot-sourcing or `&`-invoking the script has no such restriction.
 
+Precedence is **`-Arguments` > `DELPHI_TEST_ARGS` > config `arguments`**. The
+environment variable outranks the config deliberately: it is how a CI wrapper
+hands pipeline arguments to the tool, and a `delphi-test.json` in the repo must
+not silently replace them.
+
 ---
 
 ## Exit Codes
@@ -135,10 +148,11 @@ result.
 
 | Logger | Root element | Notes |
 |--------|--------------|-------|
-| `TDUnitXXMLNUnitFileLogger` | `<test-results>` | NUnit 2. `total` **excludes** ignored tests. |
+| `TDUnitXXMLNUnitFileLogger` | `<test-results>` | NUnit 2, the DUnitX default. `total` **excludes** ignored tests. |
+| `TDUnitXXMLNUnitFileLogger` with `TDUnitXNUnitFormat.NUnit3` | `<test-run>` | Opt-in, added upstream 2026-12-11. Different result words (`Passed`/`Failed`/`Warning`/`Skipped`), `duration` rather than `time`, and `total` **includes** skipped. A `Warning` counts as an error, matching DUnitX's own `NUnit3SuiteResult`. |
 | `TDUnitXXMLJUnitFileLogger` | `<testsuites>` | `tests` **includes** ignored tests; the root `time` is a real duration. |
 
-(`DUnitX.Loggers.XML.xUnit` is an empty stub in DUnitX and emits nothing.)
+(`DUnitX.Loggers.XML.xUnit` is a stub in DUnitX and emits nothing.)
 
 ---
 
@@ -199,12 +213,25 @@ verdict line and the totals table.
 
 The failure detail and the rollups are wrapped in `<details>` blocks, so the
 report reads well both committed in a repository and pasted into a GitHub
-Actions step summary. The footer carries no timestamp, and an unchanged badge or
-report is not rewritten, so a committed artifact is not a diff on every run.
+Actions step summary. The footer carries no timestamp and, unless you pass
+`-IncludeTimes`, no durations either -- anything that differs between two
+identical runs makes every CI run a diff, and a duration near a rounding
+boundary does exactly that. Together with the unchanged-file check, that keeps a
+committed report stable.
 
-The report is written only when the results were read **and** reconciled: it is
-per-test detail, and detail taken from a file that did not reconcile is worse
-than no report at all.
+The verdict line comes from the run's real status, so `-FailOnIgnored` produces
+a report headed **FAILED** rather than one headed PASSED beside a red badge.
+
+When the results could **not** be read and reconciled, the report is replaced
+by a short status note carrying the verdict and the reason, and no per-test
+detail. Leaving the previous report in place would keep asserting a verdict the
+run no longer supports; filling it from a file that did not reconcile would be
+worse still.
+
+Generic fixture names are escaped: `TListTest<System.Integer>` survives
+rendering instead of losing `<System.Integer>` to GitHub's HTML sanitiser, and
+an assertion message containing its own code fence does not end the report's
+fence early.
 
 ---
 
@@ -228,11 +255,22 @@ CLI parameters                       (highest priority)
   "badge": "docs/tests.svg",
   "summary": "docs/test-summary.md",
   "summaryLevel": "detailed",
+  "includeTimes": false,
   "timeoutSeconds": 300,
   "failOnIgnored": false,
   "allowFailure": false
 }
 ```
+
+Paths in a config file resolve against `-RootPath` (the project the config
+describes), while paths on the command line resolve against the current
+directory. A config that exists but cannot be parsed, or that carries an
+out-of-range value, exits 2 rather than being silently ignored.
+
+`execute` and `resultsFile` decide *which* run happens, so they are only taken
+from config when the command line named no input at all. Otherwise a config
+`execute` could turn `-ResultsFile saved.xml` -- documented as running nothing
+-- into a run that overwrites `saved.xml`.
 
 ---
 
@@ -316,17 +354,12 @@ the stale-results deletion, the stdin close, and the exit-code cross-check.
 
 ---
 
-## Also Included In
-
-The [Continuous-Delphi PowerShell CI module](https://github.com/continuous-delphi/delphi-powershell-ci)
-bundles `delphi-test` as the `Test` pipeline action.
-
----
-
 <br />
 
-### `delphi-test` - a developer tool from Continuous Delphi
+## Continuous-Delphi
+
+This tool is part of the [Continuous-Delphi](https://github.com/continuous-delphi)
+ecosystem, focused on strengthening Delphi's continued success.
 
 ![continuous-delphi logo](https://continuous-delphi.github.io/assets/logos/continuous-delphi-480x270.png)
 
-https://github.com/continuous-delphi

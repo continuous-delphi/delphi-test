@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Well-formed XML that is not a DUnitX results document: NUnit 3 output, with a
-  test-run root. DUnitX emits no such thing (its only two XML loggers write
-  test-results and testsuites; the xUnit unit is an empty stub), so a file like
-  this means the wrong runner's output was passed in, and it must not be read
-  as an empty pass.
+  Well-formed XML that is not a DUnitX results document: xUnit.net v2 output,
+  with an assemblies root. DUnitX writes test-results (NUnit 2), test-run
+  (NUnit 3) and testsuites (JUnit), so a file like this means the wrong
+  runner's output was passed in, and it must not be read as an empty pass.
+
+  This fixture has been wrong twice before, which is the point of the comment:
+  it first held a testsuites root, then a test-run root, and each became a
+  format delphi-test supports. Check the root against the parser before
+  assuming a document is foreign.
 -->
-<test-run id="2" testcasecount="4" result="Passed" total="4" passed="4" failed="0" skipped="0" asserts="4">
-  <test-suite type="Assembly" name="Foreign.Tests.dll" testcasecount="4" result="Passed">
-    <test-case id="1001" name="A_One" result="Passed" duration="0.001" />
-  </test-suite>
-</test-run>
+<assemblies timestamp="12/02/2026 11:40:03">
+  <assembly name="Fake.Tests.dll" total="7" passed="2" failed="3" skipped="1" time="0.042" errors="0">
+    <collection total="3" passed="1" failed="1" skipped="0" name="TAlphaTests" time="0.030">
+      <test name="TAlphaTests.A_Passes" type="TAlphaTests" method="A_Passes" time="0.001" result="Pass" />
+    </collection>
+  </assembly>
+</assemblies>

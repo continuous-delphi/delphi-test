@@ -45,14 +45,42 @@ without running anything.
 | `summary` | string | `-Summary` |
 | `summaryLevel` | string | `-SummaryLevel` |
 | `summaryTitle` | string | `-SummaryTitle` |
+| `includeTimes` | bool | `-IncludeTimes` |
 | `failOnIgnored` | bool | `-FailOnIgnored` |
 | `allowFailure` | bool | `-AllowFailure` |
 | `outputLevel` | string | `-OutputLevel` |
 | `searchParentFolders` | bool | (no CLI equivalent) |
 
-Relative paths resolve against the current directory, not the config file's
-directory, and are made absolute before being used or handed to the test
-executable.
+Relative paths in a config file resolve against `<RootPath>` -- the project the
+config describes -- and are made absolute before being used or handed to the
+test executable. Relative paths on the COMMAND LINE resolve against the current
+directory, because that is where the caller is standing. Treating the two alike
+meant `-RootPath other/project` found the config and then looked for its
+`execute` under the caller's directory, reporting "executable not found" for a
+perfectly good config.
+
+## Inputs Are Not Taken From Config Once The CLI Names One
+
+`execute` and `resultsFile` do not merely configure a run, they decide WHICH run
+happens. So once `-Execute` or `-ResultsFile` appears on the command line,
+NEITHER is taken from config. Without that rule a config `execute` turned
+
+```powershell
+delphi-test.ps1 -ResultsFile saved.xml    # documented as running nothing
+```
+
+into a run that deleted `saved.xml` and overwrote it, reporting a pass for a
+file that recorded failures.
+
+Everything else -- badge, report, label, levels, timeout, gates -- still layers
+normally under the CLI.
+
+## Errors
+
+A config file that is absent is fine. A config file that EXISTS but cannot be
+parsed, or that carries an out-of-range value, exits **2**. It used to warn and
+continue with the file's settings silently dropped, which meant one stray comma
+could remove a `failOnIgnored` gate and turn a red run green.
 
 ## Example
 
@@ -84,6 +112,11 @@ Set `"searchParentFolders": true` to walk up from `<RootPath>` collecting a
 `delphi-test.json` from each ancestor directory, applying them outermost-first
 so the nearest one wins. A `"searchParentFolders": false` in an ancestor stops
 the walk there -- useful for marking a monorepo boundary.
+
+The setting itself is read from the NEAREST layer that states a preference:
+local, then project, then home. A project opting out is therefore not overruled
+by a user's home config opting in, which is the way round every other setting
+already worked.
 
 ## Test Isolation
 
