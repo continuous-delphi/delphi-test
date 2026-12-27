@@ -203,7 +203,7 @@ $ExitTestsFailed        = 5
 $ExitNoTestsExecuted    = 6
 $ExitReadmeBadge        = 7
 
-$script:ToolVersion = '0.1.0'
+$script:Version = '0.1.1'
 $script:ToolName    = 'delphi-test'
 
 # DUnitX's own default when no -xml: argument is given (see
