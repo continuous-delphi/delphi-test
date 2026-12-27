@@ -5,3 +5,332 @@
 #   pwsh -File C:\code\dev-automation-tooling\create-github-issues.ps1 `
 #     -RepoUrl https://github.com/continuous-delphi/delphi-test `
 #     -TicketListFile tools\repo_tickets.txt
+---
+Title: $script:Version collides with the -Version switch parameter and breaks every invocation
+Issue: #1
+Status: closed
+Labels: bug
+Body:
+`f3258fb` ("Adding pre-commit incver hook") renamed `$script:ToolVersion` to
+`$script:Version` so the hook's `-IncverPattern` would match it. But `Version`
+is already a `[switch]` PARAMETER of the script, so the script-scope assignment
+converts a string to a SwitchParameter and throws before the body runs.
+
+Reproduced at `f3258fb` on every entry point:
+
+    pwsh -File source/delphi-test.ps1 -Version
+    pwsh -File source/delphi-test.ps1 -ResultsFile tests/pwsh/fixtures/all-passing.xml
+    pwsh -File source/delphi-test.ps1 -ShowConfig
+
+all produce:
+
+    Cannot convert value "System.String" to type
+    "System.Management.Automation.SwitchParameter".
+
+The Pester suite reported **105 of 218 tests failed**. Five `$script:ToolVersion`
+references were also left dangling, which under `Set-StrictMode -Version Latest`
+would throw at each use once the first error was past.
+
+## Fix
+
+Keep the script variable named `$script:ToolVersion` -- a name that is not also
+a parameter -- and point the hook's `-IncverPattern` at that name. The hook
+mechanism is fine; only its target was wrong.
+
+A comment at the declaration should record why the name cannot be `Version`,
+because the next person to make the pattern "simpler" will reach for it again.
+
+## Acceptance criteria
+
+- [ ] `-Version`, `-ResultsFile` and `-ShowConfig` all work again.
+- [ ] The suite is back to green.
+- [ ] `git commit` still bumps the patch number and stages the bumped file.
+- [ ] No reference to `$script:Version` remains in the script or the hook.
+- [ ] A test asserts the reported version matches the declaration, so the two
+      cannot drift apart silently again.
+---
+Title: An -xml: argument redirects a report-only read, so a red run reports green
+Issue: #2
+Status: closed
+Labels: bug
+Body:
+`-ResultsFile` is documented as naming the file to read. It can still be
+overruled by an `-xml:` argument arriving from `DELPHI_TEST_ARGS` or from a
+config `arguments` value, because the `-xml:` handling runs even when nothing is
+being executed.
+
+Reproduced. `saved.xml` recorded three failures:
+
+    DELPHI_TEST_ARGS='-xml:other.xml' delphi-test.ps1 -ResultsFile saved.xml
+
+read `other.xml` instead and reported `status=passing`, `4 passed`, exit 0.
+
+This is a second door onto the bug already fixed for a config `execute`: that
+change stopped the config supplying an INPUT, but an `-xml:` argument is another
+way for a non-CLI source to decide which file is read.
+
+## Fix
+
+Only consult `-Arguments` for an `-xml:` path when a test executable is actually
+being run. In report-only mode there is no child process, so the argument has
+nothing to act on and must not redirect the read.
+
+Keep the existing precedence for the run case, where an `-xml:` in `-Arguments`
+is authoritative over `-ResultsFile` (appending a second one would be
+ambiguous), and keep warning when both are supplied.
+
+## Acceptance criteria
+
+- [ ] `-ResultsFile x.xml` reads `x.xml` whatever `DELPHI_TEST_ARGS` or a config
+      `arguments` contains.
+- [ ] With `-Execute`, an `-xml:` in `-Arguments` still wins over `-ResultsFile`
+      and still warns.
+- [ ] A test covers the report-only case specifically, using a decoy whose
+      contents differ, so a wrong read shows up as a wrong verdict rather than
+      only a wrong path.
+---
+Title: The NUnit 3 test fixture is not committed, so a clean clone fails
+Issue: #3
+Status: closed
+Labels: bug
+Body:
+`tests/pwsh/fixtures/nunit3-with-failures.xml` is referenced by the Pester suite
+and by the Windows PowerShell 5.1 smoke step in CI, but it was never staged.
+
+On a clean clone the suite reports **207 passed, 10 failed, 1 skipped**, every
+failure being "Test fixture not found" for that file. The `.gitignore` negation
+already allows it; it is simply missing.
+
+On the Windows CI job the suite step runs before the 5.1 smoke step, so a clean
+checkout fails the job before 5.1 is exercised at all -- the Windows gate added
+to catch the 5.1 regression would itself never run.
+
+## Why it was missed
+
+The suite was verified in the working tree, where the file exists on disk, and
+never on a clean checkout. `git status` did print it as `??` and that was read
+past. Same shape as the 5.1 gap: a check that passes in the one environment it
+was tried in.
+
+## Fix
+
+Stage the fixture, then add a guard so the class of mistake cannot recur: a test
+asserting every fixture the suite references is tracked by git, or a CI step
+that runs the suite from a fresh clone rather than the working tree.
+
+## Acceptance criteria
+
+- [ ] `git ls-files tests/pwsh/fixtures/` lists every fixture the suite loads.
+- [ ] The suite passes from a clean checkout, not only from the working tree.
+- [ ] A guard fails when a referenced fixture is untracked.
+---
+Title: NUnit 3 errors are counted as failures, and the test fixture misrepresents DUnitX
+Issue: #4
+Status: closed
+Labels: bug
+Body:
+DUnitX writes an NUnit 3 error as `result="Failed" label="Error"`. The `label`
+attribute is not read, so an error is bucketed as a failure and the same logical
+run reports a different `failed`/`errors` split depending on which logger wrote
+the file. The verdict is still correct -- the run fails either way -- so this is
+a reporting-accuracy bug, not a correctness one.
+
+Confirmed against upstream `DUnitX.Loggers.XML.NUnit.pas` (lines 674-692):
+
+| DUnitX result type  | emitted |
+|---------------------|---------|
+| `Error`             | `result="Failed" label="Error"` |
+| `Warning`           | `result="Warning"` |
+| `Ignored`           | `result="Skipped" label="Ignored"` |
+| Failure, MemoryLeak | `result="Failed"` |
+
+So the existing `Warning -> Error` mapping is right; only the labelled-`Failed`
+case is missing.
+
+## The fixture is the deeper problem
+
+`tests/pwsh/fixtures/nunit3-with-failures.xml` represents its error case as
+`result="Warning"`, which the parser maps to Error -- so the test asserting
+"reaches the same counts as the NUnit 2 logger" passes by COINCIDENCE. A real
+DUnitX error would have failed it. The fixture was written from the format
+description rather than from the emit code: a test passing for the wrong reason,
+located in the fixture rather than the assertion.
+
+## Fix
+
+- When `result="Failed"`, read `label` and classify `label="Error"` as an error.
+- Correct the fixture so its error case is `result="Failed" label="Error"`, and
+  add a separate case for a genuine `result="Warning"` so both paths are covered
+  rather than conflated.
+- Assert the remaining labels while in there: `label="Ignored"` on a
+  `result="Skipped"` is consistent with the current mapping, but untested.
+
+## Acceptance criteria
+
+- [ ] An NUnit 3 error reports under `errors`, not `failed`.
+- [ ] The NUnit 2, NUnit 3 and JUnit fixtures describe the same logical run and
+      agree on all five counts, with the NUnit 3 error written the way DUnitX
+      writes it.
+- [ ] Removing the `label` handling fails a test that names the error count.
+---
+Title: NUnit 3 generic fixture names are truncated to the text after the last dot
+Issue: #5
+Status: closed
+Labels: bug
+Body:
+The NUnit 3 branch derives a fixture's display name from the `classname`
+attribute by taking everything after the last `.`. A Delphi generic has dots
+inside its type arguments, so the name is cut in the wrong place.
+
+Reproduced: `MyUnit.TListTest<System.Integer>` is reported as `Integer>`.
+
+That name reaches the console summary, the Markdown report headings, the
+per-fixture table and the JSON `failures` entries.
+
+## Fix
+
+Take the short name from the `name` attribute of the enclosing
+`<test-suite type="TestFixture">`, which DUnitX writes as the bare fixture name
+(`EscapeForXML(fixtureResult.Name)`), and keep `classname` as the grouping key.
+Fall back to the current behaviour only when no enclosing fixture suite exists.
+
+## Acceptance criteria
+
+- [ ] A generic fixture reports its full name in the console summary, the report
+      and the JSON.
+- [ ] The grouping key stays fully qualified, so same-named generics in
+      different units do not merge.
+- [ ] A fixture covers a generic fixture name with a dotted type argument.
+---
+Title: Qualify fixture names everywhere, not only in the per-fixture table
+Issue: #6
+Status: closed
+Labels: bug
+Body:
+Same-named fixtures in different units are disambiguated in the per-fixture
+rollup, but nowhere else, and not at all for JUnit.
+
+Two gaps:
+
+1. **JUnit grouping is not namespace-qualified.** The JUnit branch uses
+   `testcase/@classname` alone as the grouping key, so two fixtures sharing a
+   class name still merge into one row. The parent `<testsuite name>` holds the
+   namespace (DUnitX writes `FullName` minus the fixture name there) and is the
+   missing piece.
+2. **Failure headings and the JSON `failures` array carry only the short name.**
+   When two fixtures share a name the table qualifies them, but a failure
+   reported as `TSharedTests.One` does not say which `TSharedTests` it came
+   from -- the one place the answer actually matters.
+
+## Fix
+
+Apply the existing short-name/qualified-key split consistently: group on the
+qualified key in every format, and when a short name is ambiguous use the
+qualified form in the failure headings, the console summary and the JSON
+`failures` entries, not just the table.
+
+Consider carrying both `fixture` and `fixtureKey` in the JSON `failures`
+entries, so a consumer can disambiguate without string matching.
+
+## Acceptance criteria
+
+- [ ] Two JUnit fixtures sharing a class name report as two rows.
+- [ ] With an ambiguous short name, a failure heading and its JSON entry
+      identify which fixture failed.
+- [ ] An unambiguous name still reports short, so ordinary reports do not get
+      noisier.
+---
+Title: Reject non-boolean config values and warn on unknown config keys
+Issue: #7
+Status: closed
+Labels: enhancement
+Body:
+A boolean config key with a non-boolean value is silently ignored, so the gate
+it controls is simply off:
+
+    { "failOnIgnored": "yes" }
+
+`'yes' -eq $true` is `False` in PowerShell, so the comparison fails, no gate is
+set, and nothing is reported. A misspelled key such as `failOnIgnore` behaves
+the same way. Both leave a run the author believes is gated ungated -- the
+failure mode a malformed config was already made to exit 2 for.
+
+## Fix
+
+- Reject a non-boolean value for a boolean key with exit 2, as an out-of-range
+  `timeoutSeconds` already is.
+- Warn on keys the tool does not recognise. A warning rather than an error,
+  because an older tool reading a newer config should still run -- but it must
+  say so.
+
+## Also considered, and probably not fixable
+
+A malformed config exits 2 while leaving the previous badge in place, so a
+committed badge can stay green across a broken-config run. The config is what
+names the badge, so there is usually nothing to rewrite. Worth handling only
+where `-Badge` came from the command line and the path is therefore known;
+record the decision either way.
+
+## Acceptance criteria
+
+- [ ] `{ "failOnIgnored": "yes" }` exits 2, naming the key and the value.
+- [ ] An unrecognised key produces a warning naming it, on stderr, and the run
+      continues.
+- [ ] Every documented key is in the recognised set, asserted against the
+      configuration doc so the two cannot drift.
+---
+Title: A -RootPath that does not exist emits no result document under -Json
+Issue: #8
+Status: closed
+Labels: bug
+Body:
+`Resolve-ToolRoot` reports a missing root with `Write-Error` and exits directly,
+bypassing `Exit-WithError`. So this prints nothing at all on stdout:
+
+    delphi-test.ps1 -RootPath C:/no/such/dir -ResultsFile results.xml -Json
+
+Measured: 0 bytes on stdout, exit 2. Every other failure path now emits the
+document, so this is the last hole in "the document is the contract" -- and a
+consumer branching on `status` has nothing to read.
+
+## Fix
+
+Route the missing-root failure through `Exit-WithError` like the other argument
+problems. The result initialiser and `Exit-WithError` are both defined after
+`Resolve-ToolRoot` is called, so the call order needs adjusting, not just the
+error call.
+
+## Acceptance criteria
+
+- [ ] `-RootPath <missing> -Json` emits a document with `ok: false` and an
+      `error` naming the path, and still exits 2.
+- [ ] `-OutputFile` is written on that path too.
+- [ ] The exit-code table in `docs/json-output.md` is re-verified against
+      measured behaviour rather than assumed.
+---
+Title: Help text and docs still describe two result formats
+Issue: #9
+Status: closed
+Labels: documentation
+Body:
+The comment-based help still says:
+
+    Reads DUnitX XML results (the NUnit 2 or JUnit logger), reports the counts,
+    and fails when any test failed.
+
+NUnit 3 is supported and reported in the `format` field, so `Get-Help` and the
+`.DESCRIPTION` block now understate what the tool reads. The README and
+CHANGELOG were updated; the script's own help was not.
+
+## Fix
+
+Update `.DESCRIPTION` to name all three formats. While there, check the rest of
+the help against the current parameter set -- `-IncludeTimes` is absent from the
+examples, and the input-mode description predates the config-input narrowing.
+
+## Acceptance criteria
+
+- [ ] `Get-Help ./source/delphi-test.ps1 -Full` describes all three formats and
+      every current parameter.
+- [ ] A test compares the parameter names used in the help examples against the
+      actual parameter set, so the help cannot silently fall behind again.

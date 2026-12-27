@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<!--
+  Every result/label combination the DUnitX NUnit 3 logger emits, from
+  WriteNUnit3TestResult (DUnitX.Loggers.XML.NUnit.pas, lines 674 to 692):
+
+    Pass        result="Passed"
+    Ignored     result="Skipped" label="Ignored"
+    Warning     result="Warning"
+    Error       result="Failed"  label="Error"
+    Failure     result="Failed"
+    MemoryLeak  result="Failed"   (NUnit has no notion of a leak)
+
+  The two result="Failed" rows are the point: without reading the label an error
+  is indistinguishable from an assertion failure, and the failed/errors split
+  comes out differently from the NUnit 2 logger for the same run.
+
+  The fixture name here is generic on purpose. classname is fully qualified and
+  a Delphi generic carries dots inside its type arguments, so taking the text
+  after the last dot yields "Integer&gt;" rather than the fixture name. The short
+  name has to come from the enclosing TestFixture suite.
+
+  Expected: total 6, passed 1, failed 3 (Failure, MemoryLeak, and nothing else),
+  errors 1 (the labelled Error) plus 1 (the Warning) = 2, ignored 1.
+-->
+<test-run id="0" testcasecount="6" result="Failed" total="6" passed="1" failed="3" warnings="1" inconclusive="0" skipped="1" asserts="0" duration="0.006">
+  <test-suite type="Assembly" id="1" name="Generic.Tests.exe" fullname="Generic.Tests.exe" runstate="Runnable" testcasecount="6" result="Failed" total="6" passed="1" failed="3" warnings="1" inconclusive="0" skipped="1" asserts="0" duration="0.006">
+    <test-suite type="TestFixture" id="2" name="TListTest&lt;System.Integer&gt;" fullname="MyUnit.TListTest&lt;System.Integer&gt;" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Runnable" testcasecount="6" result="Failed" total="6" passed="1" failed="3" warnings="1" inconclusive="0" skipped="1" asserts="0" duration="0.006">
+      <test-case id="3" name="Passes" fullname="MyUnit.TListTest&lt;System.Integer&gt;.Passes" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Runnable" result="Passed" duration="0.001" asserts="0" />
+      <test-case id="4" name="Skips" fullname="MyUnit.TListTest&lt;System.Integer&gt;.Skips" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Ignored" result="Skipped" label="Ignored" duration="0.000" asserts="0">
+        <reason>
+          <message><![CDATA[ Deliberately skipped ]]></message>
+        </reason>
+      </test-case>
+      <test-case id="5" name="Warns" fullname="MyUnit.TListTest&lt;System.Integer&gt;.Warns" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Runnable" result="Warning" duration="0.001" asserts="0">
+        <failure>
+          <message><![CDATA[ A warning that is not a pass ]]></message>
+          <stack-trace><![CDATA[ MyUnit.pas:10 ]]></stack-trace>
+        </failure>
+      </test-case>
+      <test-case id="6" name="Errors" fullname="MyUnit.TListTest&lt;System.Integer&gt;.Errors" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Runnable" result="Failed" label="Error" duration="0.001" asserts="0">
+        <failure>
+          <message><![CDATA[ EAccessViolation: raised during the test ]]></message>
+          <stack-trace><![CDATA[ MyUnit.pas:20 ]]></stack-trace>
+        </failure>
+      </test-case>
+      <test-case id="7" name="Fails" fullname="MyUnit.TListTest&lt;System.Integer&gt;.Fails" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Runnable" result="Failed" duration="0.001" asserts="0">
+        <failure>
+          <message><![CDATA[ Expected 1 but got 2 ]]></message>
+          <stack-trace><![CDATA[ MyUnit.pas:30 ]]></stack-trace>
+        </failure>
+      </test-case>
+      <test-case id="8" name="Leaks" fullname="MyUnit.TListTest&lt;System.Integer&gt;.Leaks" classname="MyUnit.TListTest&lt;System.Integer&gt;" runstate="Runnable" result="Failed" duration="0.002" asserts="0">
+        <failure>
+          <message><![CDATA[ Memory leak detected ]]></message>
+          <stack-trace><![CDATA[ MyUnit.pas:40 ]]></stack-trace>
+        </failure>
+      </test-case>
+    </test-suite>
+  </test-suite>
+</test-run>

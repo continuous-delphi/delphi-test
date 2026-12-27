@@ -6,6 +6,115 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [0.1.2]
+
+Second review pass. Every finding was reproduced before its fix, and each fix
+re-broken afterwards to confirm a named test fails.
+
+### Fixed
+
+- `$script:Version` collided with the `-Version` switch parameter, so every
+  invocation threw before the body ran and 105 of 218 tests failed. The
+  variable is `$script:ToolVersion` again and the pre-commit hook targets that
+  name. [#1](https://github.com/continuous-delphi/delphi-test/issues/1)
+- An `-xml:` argument from `DELPHI_TEST_ARGS` or a config `arguments` could
+  redirect a report-only read, reporting a red run as green. It is now
+  consulted only when a test executable is actually being run. [#2](https://github.com/continuous-delphi/delphi-test/issues/2)
+- The NUnit 3 fixture was never committed, so a clean clone could not run the
+  suite. Both new fixtures are tracked, and the suite now asserts every fixture
+  on disk is committed and every referenced fixture exists. [#3](https://github.com/continuous-delphi/delphi-test/issues/3)
+- NUnit 3 errors were counted as failures: DUnitX marks an error with
+  `label="Error"` on a `result="Failed"`. The fixture also misrepresented this,
+  so the cross-logger count test had been passing by coincidence.
+  [#4](https://github.com/continuous-delphi/delphi-test/issues/4)
+- NUnit 3 generic fixture names were truncated after the last dot, reporting
+  `MyUnit.TListTest<System.Integer>` as `Integer>`. [#5](https://github.com/continuous-delphi/delphi-test/issues/5)
+- Fixture names are disambiguated in the failure headings, the console summary
+  and the JSON, not only in the per-fixture table; JUnit grouping is
+  namespace-qualified and `failures[]` gains `fixtureKey`. [#6](https://github.com/continuous-delphi/delphi-test/issues/6)
+- A non-boolean config value such as `"failOnIgnored": "yes"` was dropped in
+  silence, leaving the gate off. It exits 2 now, and an unrecognised key warns
+  by name. [#7](https://github.com/continuous-delphi/delphi-test/issues/7)
+- A `-RootPath` that does not exist emits the result document like every other
+  exit path, instead of printing nothing under `-Json`. [#8](https://github.com/continuous-delphi/delphi-test/issues/8)
+- The comment-based help described two result formats after NUnit 3 was added.
+  [#9](https://github.com/continuous-delphi/delphi-test/issues/9)
+
+### Added
+
+- `-IncludeTimes` puts measured durations back into the Markdown report. They
+  are omitted by default so a committed report does not diff on every CI run.
+- A `windows-latest` CI job running the suite under pwsh and smoke-testing
+  every fixture under Windows PowerShell 5.1, which the pwsh-only Pester suite
+  could not cover.
+- NUnit 3 (`<test-run>`) result files, DUnitX's opt-in third XML format.
+
+---
+
+## [0.1.1]
+
+- Added the pre-commit incver hook and `tools/configure-hooks.bat`.
+
+---
+
+## [0.1.0] - Unreleased
+
+Initial release of `delphi-test`.
+
+### Added
+
+- Runs a DUnitX test executable under a timeout, with the child's standard input
+  redirected and then closed. The close is required precisely because the
+  redirect is: a `System.Readln` "press <Enter> to quit" prompt -- what a project
+  built without the `CI` define emits under `--exitbehavior:Pause` -- would
+  otherwise block on a pipe with no writer for the whole timeout.
+- Parses both XML formats DUnitX emits: the NUnit 2 logger (`<test-results>`)
+  and the JUnit logger (`<testsuites>`). Handles the quirks of each: a UTF-8
+  BOM; an NUnit `total` that EXCLUDES ignored tests against a JUnit `tests` that
+  includes them; a time of day rather than a duration on the NUnit assembly
+  node; fixture names held on the enclosing `<test-suite>` for NUnit but on
+  `testcase/@classname` for JUnit; a JUnit `<error>` whose CDATA is the stack
+  trace while `<failure>`'s is the message; and `%.3f` times written with the
+  machine's decimal separator.
+- Decides the outcome from the parsed results rather than the process exit code.
+  The previous results file is deleted before the run (with a last-write-time
+  check as a fallback for a file that cannot be removed), the header is
+  reconciled against the test-case nodes, a run that executed nothing fails, and
+  a non-zero exit code with no recorded failure is itself an error.
+- Loads results with DTD processing prohibited and no resolver. Measured: a bare
+  `XmlDocument.Load` of a results file carrying an external entity in element
+  text exfiltrated the referenced file's contents under Windows PowerShell 5.1,
+  which this tool supports.
+- `-Badge` writes an SVG badge sized per character and pinned with `textLength`,
+  or a Shields.io endpoint JSON document, coloured from the parsed counts. It is
+  published on every outcome, including `error` and `no results`, so a previous
+  green badge cannot survive an unconfirmed run.
+- `-Readme` repoints the Shields.io badge whose image alt text equals
+  `-BadgeLabel`, preserving an enclosing link, the image title, the BOM, the
+  line endings, and every other badge in the file.
+- `-Summary` writes a Markdown report at `-SummaryLevel compact`, `summary`, or
+  `detailed`, only when the results were read and reconciled.
+- `-OutputFile` writes a structured JSON result for `delphi-powershell-ci` to
+  read back; `-Json` emits the same document on stdout.
+- `-FailOnIgnored` promotes ignored tests to failures; `-AllowFailure` exits 0
+  on recorded test failures once everything has been published.
+- Unchanged badges and reports are not rewritten, and the report footer carries
+  no timestamp, so a committed artifact is not a diff on every CI run.
+- Configuration hierarchy (`$HOME`, project, local, explicit `-ConfigFile`) with
+  CLI parameters taking precedence, and `-ShowConfig`.
+- Supplying `-ResultsFile` without `-Execute` reports on an existing results
+  file without running anything.
+
+### Notes
+
+- `-Arguments` is a single raw command-line string, not an array. Under
+  `pwsh -File` an array element that starts with `-` is read as a parameter
+  name, and the resulting binding failure exits 0 -- which looks like a pass.
+  `DELPHI_TEST_ARGS` carries the same value through the environment, matching
+  the `DELPHI_COVERAGE_ARGS` convention already used by `delphi-powershell-ci`.
+
 ### Fixed
 
 Findings from an external review of 0.1.0, each reproduced before being fixed
@@ -71,62 +180,6 @@ and each re-broken afterwards to confirm a test fails.
   and the fallback never engages.
 
 ---
-
-## [0.1.0] - Unreleased
-
-Initial release of `delphi-test`.
-
-### Added
-
-- Runs a DUnitX test executable under a timeout, with the child's standard input
-  redirected and then closed. The close is required precisely because the
-  redirect is: a `System.Readln` "press <Enter> to quit" prompt -- what a project
-  built without the `CI` define emits under `--exitbehavior:Pause` -- would
-  otherwise block on a pipe with no writer for the whole timeout.
-- Parses both XML formats DUnitX emits: the NUnit 2 logger (`<test-results>`)
-  and the JUnit logger (`<testsuites>`). Handles the quirks of each: a UTF-8
-  BOM; an NUnit `total` that EXCLUDES ignored tests against a JUnit `tests` that
-  includes them; a time of day rather than a duration on the NUnit assembly
-  node; fixture names held on the enclosing `<test-suite>` for NUnit but on
-  `testcase/@classname` for JUnit; a JUnit `<error>` whose CDATA is the stack
-  trace while `<failure>`'s is the message; and `%.3f` times written with the
-  machine's decimal separator.
-- Decides the outcome from the parsed results rather than the process exit code.
-  The previous results file is deleted before the run (with a last-write-time
-  check as a fallback for a file that cannot be removed), the header is
-  reconciled against the test-case nodes, a run that executed nothing fails, and
-  a non-zero exit code with no recorded failure is itself an error.
-- Loads results with DTD processing prohibited and no resolver. Measured: a bare
-  `XmlDocument.Load` of a results file carrying an external entity in element
-  text exfiltrated the referenced file's contents under Windows PowerShell 5.1,
-  which this tool supports.
-- `-Badge` writes an SVG badge sized per character and pinned with `textLength`,
-  or a Shields.io endpoint JSON document, coloured from the parsed counts. It is
-  published on every outcome, including `error` and `no results`, so a previous
-  green badge cannot survive an unconfirmed run.
-- `-Readme` repoints the Shields.io badge whose image alt text equals
-  `-BadgeLabel`, preserving an enclosing link, the image title, the BOM, the
-  line endings, and every other badge in the file.
-- `-Summary` writes a Markdown report at `-SummaryLevel compact`, `summary`, or
-  `detailed`, only when the results were read and reconciled.
-- `-OutputFile` writes a structured JSON result for `delphi-powershell-ci` to
-  read back; `-Json` emits the same document on stdout.
-- `-FailOnIgnored` promotes ignored tests to failures; `-AllowFailure` exits 0
-  on recorded test failures once everything has been published.
-- Unchanged badges and reports are not rewritten, and the report footer carries
-  no timestamp, so a committed artifact is not a diff on every CI run.
-- Configuration hierarchy (`$HOME`, project, local, explicit `-ConfigFile`) with
-  CLI parameters taking precedence, and `-ShowConfig`.
-- Supplying `-ResultsFile` without `-Execute` reports on an existing results
-  file without running anything.
-
-### Notes
-
-- `-Arguments` is a single raw command-line string, not an array. Under
-  `pwsh -File` an array element that starts with `-` is read as a parameter
-  name, and the resulting binding failure exits 0 -- which looks like a pass.
-  `DELPHI_TEST_ARGS` carries the same value through the environment, matching
-  the `DELPHI_COVERAGE_ARGS` convention already used by `delphi-powershell-ci`.
 
 <br />
 <br />

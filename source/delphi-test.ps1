@@ -26,8 +26,10 @@
 Runs DUnitX tests, counts the results, and publishes a badge and a report.
 
 .DESCRIPTION
-Reads DUnitX XML results (the NUnit 2 or JUnit logger), reports the counts, and
-fails when any test failed.
+Reads DUnitX XML results from any of its three loggers -- NUnit 2
+(<test-results>, the default), NUnit 3 (<test-run>, opt-in) and JUnit
+(<testsuites>) -- reports the counts, and fails when any test failed. The format
+that was read is reported as `format` in the JSON result.
 
 Two input modes:
   -Execute      run the test executable, then read the results it wrote.
@@ -79,6 +81,12 @@ DELPHI_TEST_ARGS environment variable.
 
 .EXAMPLE
 ./delphi-test.ps1 -ResultsFile win64.xml -Summary docs/test-summary.md -SummaryLevel detailed
+
+.EXAMPLE
+./delphi-test.ps1 -ResultsFile win64.xml -Summary docs/test-summary.md -IncludeTimes
+
+Durations are omitted from the report by default, because they differ between
+two identical runs and would make a committed report diff on every CI run.
 
 .EXAMPLE
 ./delphi-test.ps1 -Version -Format json
@@ -203,7 +211,12 @@ $ExitTestsFailed        = 5
 $ExitNoTestsExecuted    = 6
 $ExitReadmeBadge        = 7
 
-$script:Version = '0.1.1'
+# NOT $script:Version: `Version` is already a [switch] PARAMETER of this
+# script, so assigning a version string to it throws
+# "Cannot convert value System.String to type SwitchParameter" before the
+# body runs -- every invocation fails. The pre-commit incver hook matches
+# this name, so keep the two in step.
+$script:ToolVersion = '0.1.2'
 $script:ToolName    = 'delphi-test'
 
 # DUnitX's own default when no -xml: argument is given (see
@@ -302,8 +315,10 @@ function Resolve-ToolRoot([string]$Path) {
     }
     $resolved = Resolve-Path -LiteralPath $Path -ErrorAction SilentlyContinue
     if ($null -eq $resolved) {
-        Write-Error "Root path does not exist: $Path" -ErrorAction Continue
-        exit $ExitInvalidArguments
+        # Thrown rather than exited: the outer catch maps an ArgumentException to
+        # exit 2 AND publishes the result document, where exiting here skipped
+        # it -- leaving -Json with nothing on stdout for a consumer to read.
+        throw [System.ArgumentException]::new("Root path does not exist: $Path")
     }
     return $resolved.ProviderPath
 }
@@ -369,6 +384,21 @@ function ConvertTo-InvariantNumber([string]$Value) {
     if ([double]::TryParse($Value, $styles, $invariant, [ref]$parsed)) { return $parsed }
     if ([double]::TryParse(($Value -replace ',', '.'), $styles, $invariant, [ref]$parsed)) { return $parsed }
     return 0.0
+}
+
+function Get-QualifiedTestName([hashtable]$Test) {
+    <#
+    .SYNOPSIS
+        Fixture-qualified name of a test, using the disambiguated fixture name.
+    #>
+    $fixture = if ($Test.ContainsKey('FixtureDisplay') -and -not [string]::IsNullOrEmpty($Test.FixtureDisplay)) {
+        $Test.FixtureDisplay
+    }
+    else {
+        $Test.Fixture
+    }
+    if ([string]::IsNullOrEmpty($fixture)) { return $Test.Name }
+    return "$fixture.$($Test.Name)"
 }
 
 function ConvertTo-MarkdownText([string]$Value) {
@@ -747,7 +777,8 @@ function Get-FixtureName {
         if ($node.LocalName -eq 'test-suite') {
             $type = $node.GetAttribute('type')
             $name = $node.GetAttribute('name')
-            if ($type -eq 'Fixture' -and $fixture -eq '') { $fixture = $name }
+            # 'Fixture' is NUnit 2's spelling, 'TestFixture' is NUnit 3's.
+            if ($type -in 'Fixture', 'TestFixture' -and $fixture -eq '') { $fixture = $name }
             elseif ($type -eq 'Namespace' -and -not [string]::IsNullOrEmpty($name)) {
                 $namespaceParts.Insert(0, $name)
             }
@@ -965,11 +996,17 @@ function Read-DUnitXResultFile {
 
             foreach ($node in $root.SelectNodes('//test-case')) {
                 $nativeResult = $node.GetAttribute('result')
+                # DUnitX distinguishes a failure from an error by a LABEL, not
+                # by the result: TTestResultType.Error emits
+                # result="Failed" label="Error", while a plain assertion failure
+                # emits result="Failed" with no label. Reading only the result
+                # buckets every error as a failure, so the same run reports a
+                # different failed/errors split per logger.
                 $testResult = switch ($nativeResult) {
                     'Passed'  { 'Success' }
                     'Skipped' { 'Ignored' }
-                    'Failed'  { 'Failure' }
                     'Warning' { 'Error' }
+                    'Failed'  { if ($node.GetAttribute('label') -eq 'Error') { 'Error' } else { 'Failure' } }
                     default   { 'Error' }
                 }
 
@@ -984,12 +1021,16 @@ function Read-DUnitXResultFile {
                     $message = Get-NodeText -Node $node -XPath 'reason/message'
                 }
 
+                # The short name comes from the enclosing fixture SUITE, never
+                # from splitting `classname` on its last dot: a Delphi generic
+                # carries dots inside its type arguments, so
+                # MyUnit.TListTest<System.Integer> truncated to "Integer>".
+                # `classname` is still the grouping key, because it is the
+                # qualified form.
                 $fixtureRef = Get-FixtureName -TestCase $node
-                # NUnit 3 puts the owning class on the test-case itself, which
-                # is more reliable than walking up, so prefer it when present.
-                $className = $node.GetAttribute('classname')
+                $className  = $node.GetAttribute('classname')
                 if (-not [string]::IsNullOrEmpty($className)) {
-                    $shortName = $className.Substring($className.LastIndexOf('.') + 1)
+                    $shortName = if (-not [string]::IsNullOrEmpty($fixtureRef.Name)) { $fixtureRef.Name } else { $className }
                     $fixtureRef = @{ Name = $shortName; Key = $className }
                 }
 
@@ -1049,10 +1090,22 @@ function Read-DUnitXResultFile {
                     $testResult = 'Ignored'
                 }
 
+                # The key is namespace-qualified so two fixtures sharing a
+                # class name in different units do not merge into one row. A
+                # JUnit <testsuite> is named for the namespace (DUnitX writes
+                # FullName minus the fixture name there), which is the only
+                # place that information appears.
                 $className = $node.GetAttribute('classname')
+                $suiteName = ''
+                $parent = $node.ParentNode
+                while ($null -ne $parent -and $parent.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+                    if ($parent.LocalName -eq 'testsuite') { $suiteName = $parent.GetAttribute('name'); break }
+                    $parent = $parent.ParentNode
+                }
+                $fixtureKey = if ([string]::IsNullOrEmpty($suiteName)) { $className } else { "$suiteName.$className" }
                 $tests.Add(@{
                     Fixture    = $className
-                    FixtureKey = $className
+                    FixtureKey = $fixtureKey
                     Name       = $node.GetAttribute('name')
                     Result     = $testResult
                     Seconds    = ConvertTo-InvariantNumber $node.GetAttribute('time')
@@ -1115,6 +1168,11 @@ function Read-DUnitXResultFile {
         $short = [string]$items[0].Fixture
         $displayName = if ($shortNameUses[$short] -gt 1) { $key } else { $short }
         $groupCounts = Measure-ResultCount -Items $items
+        # Stamp the resolved display name onto the tests themselves, so the
+        # failure headings, the console summary and the JSON failures[] use the
+        # same disambiguated name the table does. Qualifying only the table told
+        # the reader two fixtures existed without saying which one failed.
+        foreach ($item in $items) { $item.FixtureDisplay = $displayName }
         $fixtures.Add(@{
             Name    = $displayName
             Key     = $key
@@ -1450,8 +1508,7 @@ function New-TestSummaryMarkdown {
             $lines.Add("## Failures ($($failing.Count))")
             $lines.Add('')
             foreach ($test in $failing) {
-                $qualified = if ([string]::IsNullOrEmpty($test.Fixture)) { $test.Name } else { "$($test.Fixture).$($test.Name)" }
-                $lines.Add("### $(ConvertTo-MarkdownText $qualified)")
+                $lines.Add("### $(ConvertTo-MarkdownText (Get-QualifiedTestName $test))")
                 $lines.Add('')
                 $lines.Add("Result: ``$($test.Result)``")
                 $lines.Add('')
@@ -1506,8 +1563,7 @@ function New-TestSummaryMarkdown {
             $lines.Add('| Test | Reason |')
             $lines.Add('|------|--------|')
             foreach ($test in $ignoredTests) {
-                $qualified = if ([string]::IsNullOrEmpty($test.Fixture)) { $test.Name } else { "$($test.Fixture).$($test.Name)" }
-                $lines.Add("| $(ConvertTo-MarkdownCell $qualified) | $(ConvertTo-MarkdownCell $test.Message) |")
+                $lines.Add("| $(ConvertTo-MarkdownCell (Get-QualifiedTestName $test)) | $(ConvertTo-MarkdownCell $test.Message) |")
             }
             $lines.Add('')
             $lines.Add('</details>')
@@ -1668,8 +1724,31 @@ try {
             @{ Param = 'AllowFailure';  Key = 'allowFailure' }
             @{ Param = 'IncludeTimes';  Key = 'includeTimes' }
         )) {
-        if (-not $PSBoundParameters.ContainsKey($flag.Param)) {
-            if ((Get-ConfigValue $effectiveConfig $flag.Key) -eq $true) { Set-FromConfig $flag.Param ([switch]$true) }
+        if ($PSBoundParameters.ContainsKey($flag.Param)) { continue }
+        $configured = Get-ConfigValue $effectiveConfig $flag.Key
+        if ($null -eq $configured) { continue }
+        # A non-boolean used to compare unequal to $true and be dropped in
+        # silence, so `"failOnIgnored": "yes"` left the gate OFF on a run its
+        # author believed was gated. That is the same failure an unparseable
+        # config is already rejected for.
+        if ($configured -isnot [bool]) {
+            throw [System.ArgumentException]::new("Config $($flag.Key) must be true or false, not '$configured'.")
+        }
+        if ($configured) { Set-FromConfig $flag.Param ([switch]$true) }
+    }
+
+    # An unrecognised key is a warning, not an error: an older tool reading a
+    # newer config should still run. But it must SAY so -- a misspelling like
+    # `failOnIgnore` is indistinguishable from an absent gate otherwise.
+    $knownConfigKeys = @(
+        'execute', 'resultsFile', 'arguments', 'timeoutSeconds',
+        'badge', 'badgeLabel', 'readme',
+        'summary', 'summaryLevel', 'summaryTitle', 'includeTimes',
+        'failOnIgnored', 'allowFailure', 'outputLevel', 'searchParentFolders'
+    )
+    foreach ($property in $effectiveConfig.PSObject.Properties) {
+        if ($property.Name -notin $knownConfigKeys) {
+            Write-Diagnostic "Unrecognised config key '$($property.Name)' was ignored. Known keys: $($knownConfigKeys -join ', ')."
         }
     }
 
@@ -1724,7 +1803,19 @@ try {
     else {
         [string](Get-ConfigValue $effectiveConfig 'arguments')
     }
-    $xmlFromArgument = Get-XmlArgumentPath $argumentLine
+    # Only consulted when a test executable is actually being run. An -xml:
+    # argument tells the CHILD where to write; in report-only mode there is no
+    # child, so acting on it let a config `arguments` or DELPHI_TEST_ARGS
+    # silently redirect which file -ResultsFile reads -- and a decoy that
+    # happened to be green reported a red run as passing. Same door as the
+    # config `execute` case, different handle.
+    $xmlFromArgument = $null
+    if ($runTests) {
+        $xmlFromArgument = Get-XmlArgumentPath $argumentLine
+    }
+    elseif ($null -ne (Get-XmlArgumentPath $argumentLine)) {
+        Write-Diagnostic "Ignoring the -xml: argument in -Arguments: nothing is being executed, so -ResultsFile decides which file is read."
+    }
 
     if ($null -ne $xmlFromArgument) {
         # An -xml: in -Arguments is authoritative; appending a second one would
@@ -2000,7 +2091,8 @@ try {
             Where-Object { $_.Result -notin 'Success', 'Ignored' } |
             ForEach-Object {
                 [ordered]@{
-                    fixture    = $_.Fixture
+                    fixture    = $(if ($_.ContainsKey('FixtureDisplay')) { $_.FixtureDisplay } else { $_.Fixture })
+                    fixtureKey = $(if ($_.ContainsKey('FixtureKey')) { $_.FixtureKey } else { $_.Fixture })
                     name       = $_.Name
                     result     = $_.Result
                     message    = $_.Message

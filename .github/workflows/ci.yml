@@ -88,6 +88,7 @@ jobs:
             'all-passing'          = @{ Exit = 0; Status = 'passing'; Total = 4 }
             'with-failures'        = @{ Exit = 5; Status = 'failing'; Total = 7 }
             'nunit3-with-failures' = @{ Exit = 5; Status = 'failing'; Total = 7 }
+            'nunit3-labels'        = @{ Exit = 5; Status = 'failing'; Total = 6 }
             'junit-with-failures'  = @{ Exit = 5; Status = 'failing'; Total = 7 }
             'comma-decimal'        = @{ Exit = 0; Status = 'passing'; Total = 4 }
             'truncated'            = @{ Exit = 4; Status = 'error';   Total = 3 }

@@ -237,8 +237,16 @@ Describe 'Read-DUnitXResultFile' {
 
         It 'takes the fixture from testcase/@classname, not the namespace suite' {
             # A JUnit <testsuite> is named for the namespace, so grouping by the
-            # suite name would collapse every fixture into one row.
+            # suite name alone would collapse every fixture into one row.
             @($script:JUnit.Fixtures | ForEach-Object { $_.Name }) | Should -Be @('TAlphaTests', 'TBetaTests')
+        }
+
+        It 'qualifies the grouping key with the namespace from the parent suite' {
+            # classname alone is the bare class, so two fixtures sharing a class
+            # name in different units merged into one row. The namespace lives
+            # only on the parent <testsuite>, which is why it has to be read.
+            @($script:JUnit.Fixtures | ForEach-Object { $_.Key }) |
+                Should -Be @('Test.Fake.TAlphaTests', 'Test.Fake.TBetaTests')
         }
 
         It 'splits an error message from its stack trace' {
@@ -318,6 +326,55 @@ Describe 'Read-DUnitXResultFile' {
 
         It 'captures the reason a test was skipped' {
             @($script:NUnit3.Tests | Where-Object { $_.Result -eq 'Ignored' })[0].Message | Should -Be 'Not implemented yet'
+        }
+
+        It 'distinguishes an error from a failure by the label, not the result' {
+            # DUnitX writes BOTH as result="Failed"; only label="Error" marks the
+            # error. Reading the result alone buckets every error as a failure,
+            # so the same run reports a different split per logger. The fixture
+            # used to write its error as result="Warning", which the parser also
+            # maps to an error -- so this passed by coincidence against a shape
+            # DUnitX does not emit.
+            $errored = @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'C_Errors' })[0]
+            $errored.Result | Should -Be 'Error'
+            @($script:NUnit3.Tests | Where-Object { $_.Name -eq 'B_Fails' })[0].Result |
+                Should -Be 'Failure' -Because 'an unlabelled result="Failed" is an assertion failure'
+        }
+    }
+
+    Context 'the NUnit 3 result and label combinations' {
+
+        BeforeAll {
+            $script:Labels = Read-DUnitXResultFile -Path (Get-FixturePath 'nunit3-labels.xml')
+        }
+
+        It 'maps <Test> to <Expected>' -ForEach @(
+            @{ Test = 'Passes'; Expected = 'Success' }   # result="Passed"
+            @{ Test = 'Skips';  Expected = 'Ignored' }   # result="Skipped" label="Ignored"
+            @{ Test = 'Warns';  Expected = 'Error' }     # result="Warning"
+            @{ Test = 'Errors'; Expected = 'Error' }     # result="Failed"  label="Error"
+            @{ Test = 'Fails';  Expected = 'Failure' }   # result="Failed"
+            @{ Test = 'Leaks';  Expected = 'Failure' }   # result="Failed" (MemoryLeak)
+        ) {
+            @($script:Labels.Tests | Where-Object { $_.Name -eq $Test })[0].Result | Should -Be $Expected
+        }
+
+        It 'counts the two error kinds together and the two failure kinds together' {
+            $script:Labels.Total   | Should -Be 6
+            $script:Labels.Passed  | Should -Be 1
+            $script:Labels.Failed  | Should -Be 2 -Because 'an assertion failure and a memory leak'
+            $script:Labels.Errors  | Should -Be 2 -Because 'a labelled Error and a Warning'
+            $script:Labels.Ignored | Should -Be 1
+        }
+
+        It 'keeps a generic fixture name intact' {
+            # classname is fully qualified and a Delphi generic carries dots
+            # inside its type arguments, so splitting on the last dot truncated
+            # MyUnit.TListTest<System.Integer> to "Integer>". The short name has
+            # to come from the enclosing TestFixture suite instead.
+            $script:Labels.Fixtures.Count  | Should -Be 1
+            $script:Labels.Fixtures[0].Name | Should -Be 'TListTest<System.Integer>'
+            $script:Labels.Fixtures[0].Key  | Should -Be 'MyUnit.TListTest<System.Integer>'
         }
     }
 

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<!--
+  The same run as with-failures.xml, written by the DUnitX NUnit 3 logger
+  (TDUnitXNUnitFormat.NUnit3, opt-in since upstream 0b19b50 on 2026-12-11).
+  Four things differ from NUnit 2 and all four matter to the parser.
+
+  1. The root is test-run, and its total INCLUDES the skipped test, where the
+     NUnit 2 logger subtracts the ignored count first.
+  2. The result vocabulary is Passed / Failed / Warning / Skipped rather than
+     Success / Failure / Error / Ignored. An ERROR is distinguished from a plain
+     assertion failure by label="Error" on a result="Failed"; the result
+     attribute alone is identical for both. DUnitX also counts an error under
+     the header's failed attribute, not warnings (see AddNUnit3Count: "Failure,
+     Error and MemoryLeak are all failed tests to NUnit"), which is why
+     failed="4" here against the NUnit 2 file's failures="3" plus errors="1".
+  3. Durations are on a duration attribute, not time, and the root carries a
+     real duration rather than a time of day.
+  4. The owning class is on the test-case as classname, fully qualified. The
+     SHORT name must come from the enclosing TestFixture suite instead: a Delphi
+     generic carries dots inside its type arguments, so splitting classname on
+     its last dot truncates the name.
+
+  This fixture first wrote its error as result="Warning", which the parser also
+  maps to an error, so the "same counts as NUnit 2" test passed by coincidence
+  against a shape DUnitX does not emit. See nunit3-labels.xml for every
+  result/label combination.
+-->
+<test-run id="0" testcasecount="7" result="Failed" total="7" passed="2" failed="4" warnings="0" inconclusive="0" skipped="1" asserts="0" start-time="2026-12-02T11:40:03.000Z" end-time="2026-12-02T11:40:03.042Z" duration="0.042">
+  <test-suite type="Assembly" id="1" name="Fake.Tests.exe" fullname="C:\fake\test\Win64\Release\Fake.Tests.exe" runstate="Runnable" testcasecount="7" result="Failed" total="7" passed="2" failed="4" warnings="0" inconclusive="0" skipped="1" asserts="0" duration="0.042">
+    <test-suite type="TestFixture" id="2" name="TAlphaTests" fullname="Test.Fake.TAlphaTests" classname="Test.Fake.TAlphaTests" runstate="Runnable" testcasecount="3" result="Failed" total="3" passed="1" failed="2" warnings="0" inconclusive="0" skipped="0" asserts="0" duration="0.030">
+      <test-case id="3" name="A_Passes" fullname="Test.Fake.TAlphaTests.A_Passes" classname="Test.Fake.TAlphaTests" runstate="Runnable" result="Passed" duration="0.001" asserts="0" />
+      <test-case id="4" name="B_Fails" fullname="Test.Fake.TAlphaTests.B_Fails" classname="Test.Fake.TAlphaTests" runstate="Runnable" result="Failed" duration="0.002" asserts="0">
+        <failure>
+          <message><![CDATA[ Expected <begin x end> but got <begin x> ]]></message>
+          <stack-trace><![CDATA[ Test.Fake.Alpha.pas:142 ]]></stack-trace>
+        </failure>
+      </test-case>
+      <test-case id="5" name="C_Errors" fullname="Test.Fake.TAlphaTests.C_Errors" classname="Test.Fake.TAlphaTests" runstate="Runnable" result="Failed" label="Error" duration="0.003" asserts="0">
+        <failure>
+          <message><![CDATA[ EAccessViolation: Access violation at address 00401234 ]]></message>
+          <stack-trace><![CDATA[ Test.Fake.Alpha.pas:200 ]]></stack-trace>
+        </failure>
+      </test-case>
+    </test-suite>
+    <test-suite type="TestFixture" id="6" name="TBetaTests" fullname="Test.Fake.TBetaTests" classname="Test.Fake.TBetaTests" runstate="Runnable" testcasecount="4" result="Failed" total="4" passed="1" failed="2" warnings="0" inconclusive="0" skipped="1" asserts="0" duration="0.012">
+      <test-case id="7" name="D_Passes" fullname="Test.Fake.TBetaTests.D_Passes" classname="Test.Fake.TBetaTests" runstate="Runnable" result="Passed" duration="0.001" asserts="0" />
+      <test-case id="8" name="E_Fails" fullname="Test.Fake.TBetaTests.E_Fails" classname="Test.Fake.TBetaTests" runstate="Runnable" result="Failed" duration="0.001" asserts="0">
+        <failure>
+          <message><![CDATA[ Expected 4 but got 5 ]]></message>
+          <stack-trace><![CDATA[ Test.Fake.Beta.pas:51 ]]></stack-trace>
+        </failure>
+      </test-case>
+      <test-case id="9" name="F_Ignored" fullname="Test.Fake.TBetaTests.F_Ignored" classname="Test.Fake.TBetaTests" runstate="Ignored" result="Skipped" label="Ignored" duration="0.000" asserts="0">
+        <reason>
+          <message><![CDATA[ Not implemented yet ]]></message>
+        </reason>
+      </test-case>
+      <test-case id="10" name="G_Case.a|b" fullname="Test.Fake.TBetaTests.G_Case.a|b" classname="Test.Fake.TBetaTests" runstate="Runnable" result="Failed" duration="0.001" asserts="0">
+        <failure>
+          <message><![CDATA[ Pipe | in the case name must not break the Markdown table ]]></message>
+          <stack-trace><![CDATA[ Test.Fake.Beta.pas:77 ]]></stack-trace>
+        </failure>
+      </test-case>
+    </test-suite>
+  </test-suite>
+</test-run>

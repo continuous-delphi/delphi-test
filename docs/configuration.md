@@ -78,9 +78,23 @@ normally under the CLI.
 ## Errors
 
 A config file that is absent is fine. A config file that EXISTS but cannot be
-parsed, or that carries an out-of-range value, exits **2**. It used to warn and
-continue with the file's settings silently dropped, which meant one stray comma
-could remove a `failOnIgnored` gate and turn a red run green.
+parsed exits **2**. It used to warn and continue with the file's settings
+silently dropped, which meant one stray comma could remove a `failOnIgnored`
+gate and turn a red run green.
+
+Values are validated too, with the same reasoning -- a setting that is present
+but unusable must not be quietly discarded:
+
+| Problem | Result |
+|---------|--------|
+| A value outside an allowed set (`summaryLevel`, `outputLevel`) | exit 2, naming the key and the allowed values |
+| `timeoutSeconds` that is not a whole number in 1..2147483 | exit 2 |
+| A non-boolean for a boolean key, e.g. `"failOnIgnored": "yes"` | exit 2 |
+| A key the tool does not recognise, e.g. `failOnIgnore` | **warning** on stderr, run continues |
+
+The unknown-key case is a warning rather than an error so that an older tool can
+still read a config written for a newer one. But it is reported, because a
+misspelled `failOnIgnore` is otherwise indistinguishable from an absent gate.
 
 ## Example
 

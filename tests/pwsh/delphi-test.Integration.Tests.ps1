@@ -18,6 +18,35 @@ Describe 'delphi-test.ps1 end to end' {
         . "$PSScriptRoot/TestHelpers.ps1"
         $script:ToolPath = Get-ScriptUnderTestPath
         $script:WorkDir  = Initialize-TestWorkDir
+
+        function Get-AmbiguousFixtureXml {
+            # Two fixtures with the SAME class name under different namespaces,
+            # one of them failing.
+            return @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<test-results name="x" total="2" errors="0" failures="1" ignored="0" not-run="0" date="2026-12-27" time="10:00:00">
+  <test-suite type="Assembly" name="x" time="10:00:00">
+    <results>
+      <test-suite type="Namespace" name="UnitA" time="0.001"><results>
+        <test-suite type="Fixture" name="TSharedTests" time="0.001"><results>
+          <test-case name="One" result="Success" success="True" time="0.000" />
+        </results></test-suite>
+      </results></test-suite>
+      <test-suite type="Namespace" name="UnitB" time="0.002"><results>
+        <test-suite type="Fixture" name="TSharedTests" time="0.002"><results>
+          <test-case name="Two" result="Failure" success="False" time="0.000">
+            <failure>
+              <message><![CDATA[ the second TSharedTests failed ]]></message>
+              <stack-trace><![CDATA[ UnitB.pas:12 ]]></stack-trace>
+            </failure>
+          </test-case>
+        </results></test-suite>
+      </results></test-suite>
+    </results>
+  </test-suite>
+</test-results>
+'@
+        }
     }
 
     AfterAll {
@@ -758,6 +787,98 @@ Describe 'delphi-test.ps1 end to end' {
         }
     }
 
+    Context 'an -xml: argument must not redirect a report-only read' {
+
+        BeforeAll {
+            $script:RedirectDir = Join-Path $script:WorkDir 'redirect'
+            New-Item -Path $script:RedirectDir -ItemType Directory -Force | Out-Null
+            $script:RedirectSaved = Join-Path $script:RedirectDir 'saved.xml'
+            $script:RedirectDecoy = Join-Path $script:RedirectDir 'decoy.xml'
+            Copy-Item -LiteralPath (Get-FixturePath 'with-failures.xml') -Destination $script:RedirectSaved -Force
+            Copy-Item -LiteralPath (Get-FixturePath 'all-passing.xml')   -Destination $script:RedirectDecoy -Force
+        }
+
+        It 'reads -ResultsFile, not an -xml: from <Source>' -ForEach @(
+            @{ Source = 'DELPHI_TEST_ARGS' }
+            @{ Source = 'config arguments' }
+        ) {
+            # The decoy is GREEN and the real file is RED, so a wrong read shows
+            # up as a wrong verdict rather than only a wrong path. Reported
+            # status=passing / 4 passed / exit 0 for a file recording three
+            # failures: the same door as the config `execute` case, different
+            # handle.
+            $cfg = Join-Path $script:RedirectDir 'delphi-test.json'
+            Remove-Item -LiteralPath $cfg -Force -ErrorAction SilentlyContinue
+            try {
+                if ($Source -eq 'DELPHI_TEST_ARGS') {
+                    $env:DELPHI_TEST_ARGS = "-xml:$script:RedirectDecoy"
+                }
+                else {
+                    [System.IO.File]::WriteAllText($cfg, (@{ arguments = "-xml:$script:RedirectDecoy" } | ConvertTo-Json))
+                }
+                $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                    '-RootPath', $script:RedirectDir, '-ResultsFile', $script:RedirectSaved, '-Json'
+                )
+            }
+            finally {
+                $env:DELPHI_TEST_ARGS = $null
+                Remove-Item -LiteralPath $cfg -Force -ErrorAction SilentlyContinue
+            }
+
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+            $run.ExitCode       | Should -Be 5 -Because 'the named file records three failures'
+            $result.resultsFile | Should -Be $script:RedirectSaved
+            $result.failed      | Should -Be 3
+            ($run.StdErr -join "`n") | Should -BeLike '*Ignoring the -xml: argument*'
+        }
+
+        It 'still lets an -xml: argument win when a test IS being run' {
+            # With -Execute there is a child process, so the argument has
+            # something to act on and remains authoritative over -ResultsFile.
+            $stub = Write-StubTestExecutable -Path (Join-Path $script:RedirectDir 'writer') `
+                -ResultsSource (Get-FixturePath 'all-passing.xml') -ResultsTarget $script:RedirectDecoy
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-Execute', $stub, '-ResultsFile', $script:RedirectSaved,
+                "-Arguments:-xml:$script:RedirectDecoy", '-Json'
+            )
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+            $result.resultsFile | Should -Be $script:RedirectDecoy
+            ($run.StdErr -join "`n") | Should -BeLike '*-ResultsFile is ignored*'
+        }
+    }
+
+    Context 'fixture names are disambiguated everywhere, not only in the table' {
+
+        It 'qualifies an ambiguous fixture in the failure heading and the JSON' {
+            # The per-fixture table already qualified these. A failure reported
+            # as "TSharedTests.Two" did not say WHICH TSharedTests, which is the
+            # one place the answer matters.
+            $results = Join-Path $script:WorkDir 'ambiguous.xml'
+            [System.IO.File]::WriteAllText($results, (Get-AmbiguousFixtureXml))
+            $summary = Join-Path $script:WorkDir 'ambiguous.md'
+
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-ResultsFile', $results, '-Summary', $summary, '-SummaryLevel', 'detailed', '-Json'
+            )
+            $run.ExitCode | Should -Be 5
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+
+            @($result.failures).Count | Should -Be 1
+            $result.failures[0].fixture    | Should -Be 'UnitB.TSharedTests' -Because 'the short name is ambiguous here'
+            $result.failures[0].fixtureKey | Should -Be 'UnitB.TSharedTests'
+
+            [System.IO.File]::ReadAllText($summary) | Should -BeLike '*### UnitB.TSharedTests.Two*'
+        }
+
+        It 'leaves an unambiguous fixture short' {
+            # Qualifying unconditionally would make every ordinary report noisier.
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-ResultsFile', (Get-FixturePath 'with-failures.xml'), '-Json'
+            )
+            @($run.StdOut -join "`n" | ConvertFrom-Json).failures[0].fixture | Should -Be 'TAlphaTests'
+        }
+    }
+
     Context 'configuration errors are the caller problem they are' {
 
         BeforeAll {
@@ -795,6 +916,57 @@ Describe 'delphi-test.ps1 end to end' {
             )
             $run.ExitCode | Should -Be 2
             ($run.StdErr -join "`n") | Should -BeLike "*$Expect*"
+        }
+
+        It 'exits 2 on a non-boolean value for a boolean key' {
+            # `"failOnIgnored": "yes"` compared unequal to $true and was dropped
+            # in silence, leaving the gate OFF on a run its author believed was
+            # gated -- the same failure an unparseable config already exits for.
+            [System.IO.File]::WriteAllText((Join-Path $script:BadCfgDir 'delphi-test.json'), '{ "failOnIgnored": "yes" }')
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:BadCfgDir, '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            $run.ExitCode | Should -Be 2
+            ($run.StdErr -join "`n") | Should -BeLike '*failOnIgnored*'
+            ($run.StdErr -join "`n") | Should -BeLike '*true or false*'
+        }
+
+        It 'warns, but continues, on a key it does not recognise' {
+            # A misspelling such as failOnIgnore is indistinguishable from an
+            # absent gate. A warning rather than an error, so an older tool can
+            # still read a newer config.
+            [System.IO.File]::WriteAllText((Join-Path $script:BadCfgDir 'delphi-test.json'), '{ "failOnIgnore": true }')
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:BadCfgDir, '-ResultsFile', (Get-FixturePath 'all-passing.xml'), '-Json'
+            )
+            $run.ExitCode | Should -Be 0 -Because 'an unknown key must not stop the run'
+            ($run.StdErr -join "`n") | Should -BeLike "*Unrecognised config key 'failOnIgnore'*"
+            ($run.StdOut -join "`n") | Should -Not -BeLike '*Unrecognised*' -Because 'stdout stays machine-readable'
+        }
+
+        It 'does not warn about the keys it does document' {
+            [System.IO.File]::WriteAllText((Join-Path $script:BadCfgDir 'delphi-test.json'),
+                (@{ summaryLevel = 'compact'; includeTimes = $false; failOnIgnored = $false; badgeLabel = 'X' } | ConvertTo-Json))
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:BadCfgDir, '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            ($run.StdErr -join "`n") | Should -Not -BeLike '*Unrecognised*'
+        }
+
+        It 'exits 2 and still emits the document when -RootPath does not exist' {
+            # Resolve-ToolRoot exited directly, bypassing the publish step, so
+            # -Json printed nothing at all and a consumer had only an exit code.
+            $outFile = Join-Path $script:WorkDir 'badroot.json'
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', (Join-Path $script:WorkDir 'no-such-dir'),
+                '-ResultsFile', (Get-FixturePath 'all-passing.xml'),
+                '-OutputFile', $outFile, '-Json'
+            )
+            $run.ExitCode | Should -Be 2
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+            $result.ok    | Should -BeFalse
+            $result.error | Should -BeLike '*Root path does not exist*'
+            Test-Path -LiteralPath $outFile | Should -BeTrue -Because 'the result file is written on this path too'
         }
 
         It 'exits 2 when an explicit -ConfigFile does not exist' {

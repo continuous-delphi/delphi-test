@@ -29,6 +29,7 @@ document to a file for CI integration; both can be used at once.
   "failures": [
     {
       "fixture": "TAsmBodyTests",
+      "fixtureKey": "Test.Delphi.Lexer.TAsmBodyTests",
       "name": "BodyText_IsExact",
       "result": "Failure",
       "message": "Expected <begin x end> but got <begin x>",
@@ -56,21 +57,21 @@ emitted partially populated.
 | `tool` | object | `{ name, version }` |
 | `status` | string | `passing`, `failing`, `notests`, `noresults`, `error`, or `whatif` |
 | `mode` | string | `Execute`, `Report (no run)`, or `WhatIf (no changes)` |
-| `format` | string | `NUnit2` or `JUnit`; `null` when nothing was read |
+| `format` | string | `NUnit2`, `NUnit3` or `JUnit`; `null` when nothing was read |
 | `execute` | string | Absolute path of the test executable, or `""` in report mode |
 | `resultsFile` | string | Absolute path of the results file |
 | `exitCode` | int | Exit code the test executable reported. **Informational only.** |
 | `total` | int | Test cases in the results file, including ignored |
 | `passed` | int | Results of `Success` |
 | `failed` | int | Results of `Failure` |
-| `errors` | int | Results of `Error`, plus anything DUnitX did not map to a known result string |
+| `errors` | int | Errors, warnings, and anything DUnitX did not map to a known result string. Under NUnit 3 an error is `result="Failed" label="Error"`, so the label is what separates it from a plain failure. |
 | `ignored` | int | Ignored / skipped tests |
 | `executed` | int | `total - ignored` |
 | `passRate` | double | `passed / executed * 100`, to 2 decimal places |
-| `durationSeconds` | double | Test time: the fixture rollup for NUnit 2, the root `time` for JUnit |
+| `durationSeconds` | double | Test time: the fixture rollup for NUnit 2, the root duration for NUnit 3 and JUnit |
 | `elapsedSeconds` | double | Wall-clock time of the process run; `0` in report mode |
 | `fixtureCount` | int | Distinct fixtures in the results |
-| `failures` | array | One entry per failed or errored test. Ignored tests are not listed. |
+| `failures` | array | One entry per failed or errored test. Ignored tests are not listed. Each carries `fixture` (the displayed name, qualified when ambiguous), `fixtureKey` (always qualified), `name`, `result`, `message` and `stackTrace`. |
 | `badge` | string | Absolute path of the badge, or `""` |
 | `readme` | string | Absolute path of the README, or `""` |
 | `summary` | string | Absolute path of the Markdown report, or `""` |
@@ -111,9 +112,10 @@ code:
 | 2 | yes | yes | `error` |
 | 1 | yes | yes | `error` |
 
-The diagnostic also goes to stderr in every failing case. Under `-WhatIf`
-nothing is written to disk, including `-OutputFile`; the document appears on
-stdout only.
+Exit 2 covers bad arguments, an unparseable or invalid config, and a `-RootPath`
+that does not exist. The diagnostic also goes to stderr in every failing case.
+Under `-WhatIf` nothing is written to disk, including `-OutputFile`; the
+document appears on stdout only.
 
 Callers should branch on the exit code first, then read `status` for detail.
 
