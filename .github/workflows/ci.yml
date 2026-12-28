@@ -115,3 +115,12 @@ jobs:
             }
           }
           if ($failures -gt 0) { throw "$failures fixture(s) behaved differently under Windows PowerShell 5.1." }
+          # MUST be here. This gate deliberately runs fixtures that exit 4, 5 and
+          # 6, so $LASTEXITCODE is left non-zero by the last powershell.exe call
+          # even when every comparison passed -- and the Actions pwsh shell
+          # appends `exit $LASTEXITCODE` to the step. Without this the step fails
+          # with every fixture reporting [ok] and no error text, which is exactly
+          # what happened on run 52185463607. Note `pwsh -command ". 'file'"`
+          # returns 0 on its own, so running the block locally does NOT reproduce
+          # it; the appended exit line is the part that has to be modelled.
+          exit 0

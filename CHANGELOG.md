@@ -8,6 +8,18 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.1.3]
+
+### Fixed
+
+- The Windows PowerShell 5.1 CI gate failed whenever it passed. It deliberately
+  runs fixtures that exit 4, 5 and 6, so `$LASTEXITCODE` was left non-zero and
+  the Actions `pwsh` shell -- which appends `exit $LASTEXITCODE` -- turned that
+  into the step's exit code. Every fixture reported `[ok]` and the step still
+  went red. [#10](https://github.com/continuous-delphi/delphi-test/issues/10)
+
+---
+
 ## [0.1.2]
 
 Second review pass. Every finding was reproduced before its fix, and each fix

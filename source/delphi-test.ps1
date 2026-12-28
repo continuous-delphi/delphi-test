@@ -216,7 +216,7 @@ $ExitReadmeBadge        = 7
 # "Cannot convert value System.String to type SwitchParameter" before the
 # body runs -- every invocation fails. The pre-commit incver hook matches
 # this name, so keep the two in step.
-$script:ToolVersion = '0.1.2'
+$script:ToolVersion = '0.1.3'
 $script:ToolName    = 'delphi-test'
 
 # DUnitX's own default when no -xml: argument is given (see

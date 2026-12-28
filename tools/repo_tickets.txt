@@ -334,3 +334,53 @@ examples, and the input-mode description predates the config-input narrowing.
       every current parameter.
 - [ ] A test compares the parameter names used in the help examples against the
       actual parameter set, so the help cannot silently fall behind again.
+---
+Title: The Windows PowerShell 5.1 CI gate fails when it passes
+Issue: #10
+Status: closed
+Labels: bug
+Body:
+The `Smoke-test under Windows PowerShell 5.1` step in `.github/workflows/ci.yml`
+failed on run 52185463607 with **every fixture reporting `[ok]`**, no `[FAIL]`
+line, and no error text. Both Pester suites passed in the same run (Linux 243
+passed / 1 skipped, Windows 244 passed), so the tool was fine; the gate was not.
+
+## Cause
+
+The gate deliberately runs fixtures that exit **4, 5 and 6** -- that is the
+behaviour it is asserting. So `$LASTEXITCODE` is left non-zero by the last
+`powershell.exe` call even when every comparison passed. The Actions `pwsh`
+shell appends
+
+    if ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit $LASTEXITCODE }
+
+to the step, which turns that leftover value into the step's exit code. The gate
+therefore failed *because* it passed.
+
+## Why it was not caught before merging
+
+`pwsh -command ". '<file>'"` returns 0 on its own. The block was run locally, the
+eight `[ok]` lines were read, and the exit code was never checked -- so the
+failure does not reproduce without the appended wrapper. Same mistake as the
+`pwsh -File` argument binding (#2) and the 5.1 gap itself: verified at the wrong
+boundary.
+
+## Fix
+
+An explicit `exit 0` after the comparison loop, with a comment recording that it
+is load-bearing. Verified with a harness that appends the Actions wrapper
+verbatim and runs the step three ways:
+
+    current step (with explicit exit 0)   rc=0  [ok]=8 [FAIL]=0
+    perturbed: exit 0 removed             rc=1  [ok]=8 [FAIL]=0   <- reproduces CI
+    perturbed: wrong expected total       rc=1  [ok]=7 [FAIL]=1   <- still catches a mismatch
+
+## Acceptance criteria
+
+- [ ] The 5.1 step passes on a green commit.
+- [ ] The step still FAILS when a fixture genuinely behaves differently under
+      5.1, proved by perturbing an expected value rather than by reasoning.
+- [ ] Removing the `exit 0` reproduces the original failure, so the line is
+      demonstrably load-bearing rather than defensive.
+- [ ] Any future CI step that invokes a command expected to exit non-zero
+      either clears `$LASTEXITCODE` or ends with an explicit exit.
