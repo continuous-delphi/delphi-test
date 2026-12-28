@@ -12,7 +12,12 @@ pwsh -NoProfile -Command '
     exit 1
   }
   Write-Host "Version: $($result.OldVersion) -> $($result.NewVersion)"
-'
+' || exit 1
+
+# `|| exit 1` above is load-bearing. A shell script exits with the status of its
+# LAST command, so without it the `git add` below (exit 0) replaced the pwsh
+# failure and an unbumped commit landed with "IncVer failed" printed above it.
+# Measured: commit exit code 0, commit present, version untouched.
 
 # Stage the version file so it's included in the commit.
 git add source/delphi-test.ps1

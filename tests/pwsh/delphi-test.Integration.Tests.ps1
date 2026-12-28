@@ -19,6 +19,26 @@ Describe 'delphi-test.ps1 end to end' {
         $script:ToolPath = Get-ScriptUnderTestPath
         $script:WorkDir  = Initialize-TestWorkDir
 
+        function Get-IgnoredOnlyResultXml {
+            # A run whose ONLY blemish is one ignored test, so a failOnIgnored
+            # gate is the difference between exit 0 and exit 5.
+            return @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<test-results name="x" total="1" errors="0" failures="0" ignored="1" not-run="1" date="2026-12-28" time="10:00:00">
+  <test-suite type="Assembly" name="x" time="10:00:00">
+    <results>
+      <test-suite type="Fixture" name="TGated" time="0.001"><results>
+        <test-case name="Kept" result="Success" success="True" time="0.000" />
+        <test-case name="Skipped" executed="False" result="Ignored" time="0.000">
+          <reason><message><![CDATA[ deliberately skipped ]]></message></reason>
+        </test-case>
+      </results></test-suite>
+    </results>
+  </test-suite>
+</test-results>
+'@
+        }
+
         function Get-AmbiguousFixtureXml {
             # Two fixtures with the SAME class name under different namespaces,
             # one of them failing.
@@ -967,6 +987,61 @@ Describe 'delphi-test.ps1 end to end' {
             $result.ok    | Should -BeFalse
             $result.error | Should -BeLike '*Root path does not exist*'
             Test-Path -LiteralPath $outFile | Should -BeTrue -Because 'the result file is written on this path too'
+        }
+
+        It 'exits 2 on a non-boolean searchParentFolders' {
+            # Compared with -eq $true, "yes" silently disabled traversal and
+            # dropped every setting the ancestors would have contributed --
+            # including a gate the author believes is active. MEASURED against a
+            # parent config carrying failOnIgnored: "yes" gave exit 0 where true
+            # gave exit 5.
+            [System.IO.File]::WriteAllText((Join-Path $script:BadCfgDir 'delphi-test.json'), '{ "searchParentFolders": "yes" }')
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $script:BadCfgDir, '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            $run.ExitCode | Should -Be 2
+            ($run.StdErr -join "`n") | Should -BeLike '*searchParentFolders*'
+            ($run.StdErr -join "`n") | Should -BeLike '*true or false*'
+        }
+
+        It 'exits 2 on a non-boolean stop flag in an ANCESTOR config' {
+            # Validating only the nearest value leaves the setting half-checked:
+            # a typo in an ancestor would silently fail to stop the walk.
+            $parent = Join-Path $script:WorkDir 'spf-parent'
+            $child  = Join-Path $parent 'child'
+            New-Item -Path $child -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $parent 'delphi-test.json'), '{ "searchParentFolders": "nope" }')
+            [System.IO.File]::WriteAllText((Join-Path $child  'delphi-test.json'), '{ "searchParentFolders": true }')
+
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $child, '-ResultsFile', (Get-FixturePath 'all-passing.xml')
+            )
+            $run.ExitCode | Should -Be 2
+            ($run.StdErr -join "`n") | Should -BeLike '*searchParentFolders*'
+        }
+
+        It 'still traverses when the flag is a real boolean' {
+            # The control, and the one that proves the validation did not simply
+            # break traversal: an ancestor gate must still change the verdict.
+            $parent = Join-Path $script:WorkDir 'spf-works'
+            $child  = Join-Path $parent 'child'
+            New-Item -Path $child -ItemType Directory -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $parent 'delphi-test.json'), (@{ failOnIgnored = $true } | ConvertTo-Json))
+            [System.IO.File]::WriteAllText((Join-Path $child  'delphi-test.json'), (@{ searchParentFolders = $true } | ConvertTo-Json))
+
+            $ignoredOnly = Join-Path $child 'results.xml'
+            [System.IO.File]::WriteAllText($ignoredOnly, (Get-IgnoredOnlyResultXml))
+
+            $withTraversal = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $child, '-ResultsFile', $ignoredOnly, '-OutputLevel', 'quiet'
+            )
+            $withTraversal.ExitCode | Should -Be 5 -Because "the parent's failOnIgnored gate must reach the run"
+
+            [System.IO.File]::WriteAllText((Join-Path $child 'delphi-test.json'), (@{ searchParentFolders = $false } | ConvertTo-Json))
+            $withoutTraversal = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-RootPath', $child, '-ResultsFile', $ignoredOnly, '-OutputLevel', 'quiet'
+            )
+            $withoutTraversal.ExitCode | Should -Be 0 -Because 'opting out must still skip the parent layer'
         }
 
         It 'exits 2 when an explicit -ConfigFile does not exist' {

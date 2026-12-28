@@ -8,6 +8,26 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.1.4]
+
+### Fixed
+
+- The pre-commit hook exited 0 when the version bump failed, so an unbumped
+  commit landed with `IncVer failed` printed above it. A shell script exits with
+  the status of its last command, and the hook ended with `git add`. [#11](https://github.com/continuous-delphi/delphi-test/issues/11)
+- A non-boolean `searchParentFolders` was ignored without a message, silently
+  disabling parent-directory traversal and dropping every setting the ancestor
+  configs would have contributed -- including a gate the author believes is
+  active. It exits 2 now, as the documentation already claimed, and so does a
+  non-boolean stop flag in an ancestor config. [#12](https://github.com/continuous-delphi/delphi-test/issues/12)
+- `release.yml` shared a concurrency group with `ci.yml` on the default branch,
+  both cancelling in progress. Tagging mid-CI cancelled the Windows PowerShell
+  5.1 smoke step -- the only 5.1 check there is, and one the release job does not
+  run -- and a push to `main` during a release cancelled the release. The release
+  now has its own tag-keyed group and is never cancelled. [#13](https://github.com/continuous-delphi/delphi-test/issues/13)
+
+---
+
 ## [0.1.3]
 
 ### Fixed

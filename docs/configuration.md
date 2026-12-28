@@ -127,6 +127,10 @@ Set `"searchParentFolders": true` to walk up from `<RootPath>` collecting a
 so the nearest one wins. A `"searchParentFolders": false` in an ancestor stops
 the walk there -- useful for marking a monorepo boundary.
 
+A non-boolean value exits 2, like every other boolean key -- including a
+`searchParentFolders` in an ANCESTOR config, since a typo there would otherwise
+silently fail to stop the walk.
+
 The setting itself is read from the NEAREST layer that states a preference:
 local, then project, then home. A project opting out is therefore not overruled
 by a user's home config opting in, which is the way round every other setting

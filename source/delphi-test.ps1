@@ -216,7 +216,7 @@ $ExitReadmeBadge        = 7
 # "Cannot convert value System.String to type SwitchParameter" before the
 # body runs -- every invocation fails. The pre-commit incver hook matches
 # this name, so keep the two in step.
-$script:ToolVersion = '0.1.3'
+$script:ToolVersion = '0.1.4'
 $script:ToolName    = 'delphi-test'
 
 # DUnitX's own default when no -xml: argument is given (see
@@ -473,6 +473,26 @@ function Get-ConfigValue([object]$Config, [string]$Key) {
     return $null
 }
 
+function Assert-BooleanConfigValue {
+    <#
+    .SYNOPSIS
+        Throws unless a config value is absent or a real boolean.
+
+    .DESCRIPTION
+        `'yes' -eq $true` is False in PowerShell, so a non-boolean compared with
+        -eq silently behaves as false -- switching a setting OFF on a run whose
+        author believes it is on. Every boolean config key goes through here so
+        the documented "a non-boolean exits 2" holds everywhere, not just for
+        the keys that happen to back a switch parameter.
+    #>
+    param([string]$Key, [object]$Value)
+
+    if ($null -eq $Value) { return }
+    if ($Value -isnot [bool]) {
+        throw [System.ArgumentException]::new("Config $Key must be true or false, not '$Value'.")
+    }
+}
+
 function Read-ConfigFile([string]$Path) {
     <#
     .SYNOPSIS
@@ -562,6 +582,12 @@ function Resolve-EffectiveConfig([string]$Root, [string]$ExplicitConfigFile) {
     if ($null -eq $searchParents) {
         $searchParents = Get-ConfigValue $config 'searchParentFolders'
     }
+    # Validated here, not in the boolean loop further down: this key is read
+    # during config RESOLUTION, before that loop exists. Comparing it with
+    # `-eq $true` meant a non-boolean quietly disabled traversal and dropped
+    # every setting the ancestors would have contributed -- including a gate the
+    # author believes is active. MEASURED: "yes" gave exit 0 where true gave 5.
+    Assert-BooleanConfigValue -Key 'searchParentFolders' -Value $searchParents
 
     if ($searchParents -eq $true) {
         $parentConfigs = [System.Collections.Generic.List[object]]::new()
@@ -571,7 +597,11 @@ function Resolve-EffectiveConfig([string]$Root, [string]$ExplicitConfigFile) {
             $parentCfg  = Read-ConfigFile $parentFile
             if ($null -ne $parentCfg) {
                 $parentConfigs.Add($parentCfg)
+                # The stop flag gets the same treatment. Validating only the
+                # nearest value would leave the setting half-checked: a typo in
+                # an ANCESTOR would silently fail to stop the walk.
                 $stop = Get-ConfigValue $parentCfg 'searchParentFolders'
+                Assert-BooleanConfigValue -Key "searchParentFolders in $parentFile" -Value $stop
                 if ($stop -eq $false) { break }
             }
             $current = $current.Parent

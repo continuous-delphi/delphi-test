@@ -95,6 +95,78 @@ Describe 'Repository hygiene' {
         }
     }
 
+    Context 'the pre-commit hook' {
+
+        BeforeAll {
+            $script:HookPath = Join-Path $script:RepoRoot 'tools/hooks/pre-commit'
+            $script:Hook = if (Test-Path -LiteralPath $script:HookPath) {
+                [System.IO.File]::ReadAllText($script:HookPath)
+            } else { '' }
+        }
+
+        It 'does not let a later command mask a failed version bump' {
+            # A shell script exits with the status of its LAST command. The hook
+            # ends with `git add`, so without an explicit failure exit the pwsh
+            # block's `exit 1` was discarded and an unbumped commit landed with
+            # "IncVer failed" printed above it. MEASURED in a scratch repo:
+            # commit exit code 0, commit present, version untouched.
+            if ([string]::IsNullOrEmpty($script:Hook)) { Set-ItResult -Skipped -Because 'no pre-commit hook in this checkout' }
+            $script:Hook | Should -Match "'\s*\|\|\s*exit 1"
+        }
+
+        It 'stages the version file after the bump, not before' {
+            if ([string]::IsNullOrEmpty($script:Hook)) { Set-ItResult -Skipped -Because 'no pre-commit hook in this checkout' }
+            $addIndex  = $script:Hook.IndexOf('git add')
+            $exitIndex = $script:Hook.IndexOf("' || exit 1")
+            $exitIndex | Should -BeGreaterThan 0
+            $addIndex  | Should -BeGreaterThan $exitIndex -Because 'a failed bump must abort before anything is staged'
+        }
+    }
+
+    Context 'the workflows' {
+
+        BeforeAll {
+            $script:CiYml      = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot '.github/workflows/ci.yml'))
+            $script:ReleaseYml = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot '.github/workflows/release.yml'))
+        }
+
+        It 'keeps CI and release in separate concurrency groups' {
+            # Both used to resolve to `tests-refs/heads/main` on the default
+            # branch with cancel-in-progress on each, so tagging cancelled the
+            # in-flight CI run -- including the Windows 5.1 smoke step, the only
+            # 5.1 check there is and one the release job does not run.
+            $ciGroup      = ([regex]::Match($script:CiYml,      '(?m)^concurrency:\s*\r?\n\s*group:\s*(.+?)\s*$')).Groups[1].Value
+            $releaseGroup = ([regex]::Match($script:ReleaseYml, '(?m)^concurrency:\s*\r?\n\s*group:\s*(.+?)\s*$')).Groups[1].Value
+            $ciGroup      | Should -Not -BeNullOrEmpty
+            $releaseGroup | Should -Not -BeNullOrEmpty
+            $releaseGroup | Should -Not -Be $ciGroup
+
+            # Not just textually different -- they must not COLLIDE once the
+            # expressions are evaluated on the default branch.
+            $resolve = {
+                param($g)
+                $g -replace '\$\{\{\s*github\.event\.pull_request\.number\s*\|\|\s*github\.ref\s*\}\}', 'refs/heads/main' `
+                   -replace '\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}', 'main' `
+                   -replace '\$\{\{\s*github\.ref\s*\}\}', 'refs/tags/v0.0.0'
+            }
+            (& $resolve $releaseGroup) | Should -Not -Be (& $resolve $ciGroup)
+        }
+
+        It 'does not cancel a release in progress' {
+            # A cancelled release leaves a tag with no artifacts.
+            $script:ReleaseYml | Should -Match '(?m)^\s*cancel-in-progress:\s*false\s*$'
+        }
+
+        It 'ends the 5.1 gate with an explicit exit' {
+            # The gate asserts that fixtures exit 4, 5 and 6, so $LASTEXITCODE is
+            # left non-zero and the Actions pwsh shell appends `exit
+            # $LASTEXITCODE`. Without this the step fails with every fixture
+            # reporting [ok] and no error text.
+            $step = $script:CiYml.Substring($script:CiYml.IndexOf('Smoke-test under Windows PowerShell 5.1'))
+            $step | Should -Match '(?m)^\s+exit 0\s*$'
+        }
+    }
+
     Context 'the comment-based help' {
 
         It 'names every result format the parser accepts' {

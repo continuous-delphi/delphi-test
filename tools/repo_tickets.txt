@@ -384,3 +384,123 @@ verbatim and runs the step three ways:
       demonstrably load-bearing rather than defensive.
 - [ ] Any future CI step that invokes a command expected to exit non-zero
       either clears `$LASTEXITCODE` or ends with an explicit exit.
+---
+Title: The pre-commit hook exits 0 when the version bump fails, so an unbumped commit lands
+Issue: #11
+Status: closed
+Labels: bug
+Body:
+`tools/hooks/pre-commit` runs IncVer inside a `pwsh -NoProfile -Command` block
+that correctly does `exit 1` when the bump fails, then unconditionally runs
+
+    git add source/delphi-test.ps1
+
+as its last command. A shell script exits with the status of its last command, so
+`git add` succeeding (exit 0) replaces the failure and the commit proceeds.
+
+Reproduced in a scratch repo with the version line renamed so the pattern cannot
+match:
+
+    [ERROR] IncVer failed (exit code 4)
+    Write-Error: IncVer failed: Exit code 4
+    commit exit code = 0
+    2b92048 probe                     <- the commit LANDED
+    $script:RenamedAway = '0.1.3'     <- unbumped
+
+This is the same failure class the tool itself exists to catch: a non-zero exit
+swallowed by a later command. It is also how #1 could have been caught earlier --
+that issue was a hook change that broke the script, and the hook's own failure
+reporting is what should have surfaced it.
+
+## Fix
+
+Terminate on the pwsh failure before `git add` runs:
+
+    pwsh -NoProfile -Command '
+      ...
+    ' || exit 1
+
+## Acceptance criteria
+
+- [ ] A failed bump aborts the commit, and the commit does NOT land.
+- [ ] A successful bump still stages the version file and commits.
+- [ ] Proved by reproduction: rename the version line, attempt a commit, and
+      assert both the non-zero exit AND that `git log` has no new commit --
+      checking the exit code alone is what hid this.
+---
+Title: A non-boolean searchParentFolders is ignored without a message
+Issue: #12
+Status: closed
+Labels: bug
+Body:
+`searchParentFolders` is compared with `-eq $true`, so any non-boolean value
+silently disables parent-directory traversal. `docs/configuration.md` states
+that a non-boolean for a boolean key exits 2, so the behaviour contradicts the
+documentation.
+
+Reproduced, with a control. A parent config sets `failOnIgnored: true` and the
+results file's only blemish is one ignored test:
+
+    "searchParentFolders": "yes"        -> exit 0   (parent gate silently skipped)
+    "searchParentFolders": true         -> exit 5   (gate applies)
+    parent gate removed, traversal on   -> exit 0   (sanity: the difference IS the gate)
+
+So a typo in the traversal flag quietly removes every setting the ancestor
+configs would have contributed, including a gate the author believes is active.
+
+## Why the earlier validation work missed it
+
+The boolean validation added in 0.1.2 covers the three switch-backed keys
+(`failOnIgnored`, `allowFailure`, `includeTimes`) and the enum keys. But
+`searchParentFolders` is read inside `Resolve-EffectiveConfig`, which runs
+BEFORE that loop, so it was never in the validated set at all.
+
+## Fix
+
+Validate it as a boolean where it is read, and do the same for the
+`searchParentFolders: false` stop flag consulted inside each ancestor config
+during the walk -- validating only the nearest value leaves the setting
+half-checked.
+
+## Acceptance criteria
+
+- [ ] `"searchParentFolders": "yes"` exits 2, naming the key and the value.
+- [ ] A non-boolean stop flag in an ANCESTOR config also exits 2.
+- [ ] `true` and `false` still behave as before, proved against a parent config
+      that changes the verdict rather than against the flag alone.
+- [ ] The key is in the recognised-keys set, so a misspelling warns.
+---
+Title: A release shares a concurrency group with CI and can cancel the only 5.1 check
+Issue: #13
+Status: closed
+Labels: bug
+Body:
+`ci.yml` and `release.yml` resolve to the SAME concurrency group on the default
+branch, and both set `cancel-in-progress: true`:
+
+| workflow | template | resolves to |
+|---|---|---|
+| ci.yml | `tests-${{ pull_request.number \|\| github.ref }}` | `tests-refs/heads/main` |
+| release.yml | `tests-refs/heads/${{ repository.default_branch }}` | `tests-refs/heads/main` |
+
+Two consequences, both ways round:
+
+- Tagging while CI is still running CANCELS that CI run, including the Windows
+  PowerShell 5.1 smoke step. `release.yml` runs only `ubuntu-latest`, so the
+  release would then ship with no 5.1 coverage at all -- the single check that
+  exists for a host the script explicitly supports.
+- A push to `main` during a release cancels the RELEASE.
+
+Waiting for CI before tagging only avoids the first.
+
+## Fix
+
+Give `release.yml` its own concurrency group keyed on the tag, and do not cancel
+a release in progress -- a half-cancelled release leaves a tag with no artifacts.
+
+## Acceptance criteria
+
+- [ ] The two workflows cannot share a group on any ref.
+- [ ] A release in progress is not cancelled by a push to the default branch.
+- [ ] Decide whether `release.yml` should also run the Windows job, or whether
+      requiring a green CI run before tagging is sufficient; record the choice.

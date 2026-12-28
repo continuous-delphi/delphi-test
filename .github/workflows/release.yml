@@ -5,9 +5,15 @@ on:
     tags:
       - 'v*'
 
+# Keyed on the TAG, and never cancelled. This used to resolve to
+# `tests-refs/heads/main` -- byte-identical to ci.yml's group on the default
+# branch -- with cancel-in-progress on both. Tagging while CI was still running
+# cancelled that CI run, including the Windows PowerShell 5.1 smoke step, which
+# is the only 5.1 check there is and does not run here; and a push to main
+# during a release cancelled the release, leaving a tag with no artifacts.
 concurrency:
-  group: tests-refs/heads/${{ github.event.repository.default_branch }}
-  cancel-in-progress: true
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
