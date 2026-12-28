@@ -142,9 +142,9 @@ still exit non-zero.
 
 ## Supported Result Formats
 
-DUnitX ships two XML loggers that write anything, and both are supported. The
-format is detected from the root element and reported as `format` in the JSON
-result.
+DUnitX has two XML logger classes that write anything, and between them they
+emit three formats. All three are supported. The format is detected from the
+root element and reported as `format` in the JSON result.
 
 | Logger | Root element | Notes |
 |--------|--------------|-------|
@@ -165,6 +165,7 @@ The badge state comes from the parsed counts:
 | Everything passed | brightgreen | `293 passed` |
 | Passed, some skipped | yellow | `291 passed, 2 ignored` |
 | Any failure or error | red | `2 failed, 1 errored, 290 passed` |
+| Passed, some skipped, under `-FailOnIgnored` | red | `291 passed, 2 ignored (failed)` |
 | Results could not be confirmed | red | `error` |
 | Results file absent | lightgrey | `no results` |
 | Nothing ran | lightgrey | `no tests` |
@@ -288,8 +289,12 @@ runner options most relevant to CI:
 | `--run:<tests>` / `--runlist:<file>` | Run only the named tests |
 | `--xmlfile:<path>` / `-xml:` | XML output path (prefer `-ResultsFile`, which is made absolute first) |
 
-An `-xml:` supplied in `-Arguments` wins over `-ResultsFile`, since appending a
-second one would be ambiguous.
+An `-xml:` supplied in `-Arguments` wins over `-ResultsFile` **when a test
+executable is being run**, since appending a second one would be ambiguous. In
+report-only mode there is no child process for it to act on, so `-ResultsFile`
+decides which file is read and the stray `-xml:` is reported as ignored --
+otherwise a config `arguments` could silently redirect a read to a file that
+happens to be green.
 
 Two things to know about the test project itself:
 
@@ -346,11 +351,19 @@ pwsh tests/run-tests.ps1
 ```
 
 The suite needs no Delphi toolchain. Parsing, badge, and report logic run
-against the fixtures in `tests/pwsh/fixtures/`, which mirror real DUnitX output
-(a BOM, a time of day on the assembly node, a `total` that excludes ignored
-tests, a comma decimal separator, a truncated file, and the JUnit variant). The
-`-Execute` path is covered with generated stub executables, which is what proves
-the stale-results deletion, the stdin close, and the exit-code cross-check.
+against the fixtures in `tests/pwsh/fixtures/`, which mirror real DUnitX output:
+a BOM, a time of day on the assembly node, a `total` that excludes ignored tests,
+a comma decimal separator, a truncated file, the JUnit and NUnit 3 variants, every
+NUnit 3 result/label combination, and one foreign runner's output that must be
+rejected. The `-Execute` path is covered with generated stub executables, which is
+what proves the stale-results deletion, the stdin close, and the exit-code
+cross-check.
+
+Windows PowerShell 5.1 is a supported host but cannot run the suite, which needs
+Pester 5.7. CI covers it with a separate `windows-latest` job that runs every
+fixture under `powershell.exe` and compares the exit code, status and counts --
+added after 5.1 was found to be broken for every NUnit 2 file while the pwsh-only
+suite stayed green.
 
 ---
 

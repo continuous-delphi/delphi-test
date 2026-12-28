@@ -167,6 +167,79 @@ Describe 'Repository hygiene' {
         }
     }
 
+    Context 'the documentation tracks the code' {
+
+        # The README and docs/ have gone stale three times: a parameter table
+        # missing -IncludeTimes, a field table missing fixtureKey, and a
+        # "two formats" sentence above a three-row table. Each was found by
+        # reading rather than by anything failing, so these compare the prose
+        # against the code.
+
+        BeforeAll {
+            $script:Readme = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'README.md'))
+            $script:ConfigDoc = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'docs/configuration.md'))
+            $script:JsonDoc   = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'docs/json-output.md'))
+        }
+
+        It 'documents every parameter in the README table' {
+            $common = @(
+                'Verbose','Debug','ErrorAction','WarningAction','InformationAction','ProgressAction',
+                'ErrorVariable','WarningVariable','InformationVariable','OutVariable','OutBuffer','PipelineVariable'
+            )
+            $declared = @((Get-Command $script:ToolPath).Parameters.Keys | Where-Object { $_ -notin $common })
+            $declared.Count | Should -BeGreaterThan 15 -Because 'an empty parameter list would make this vacuous'
+
+            $missing = @($declared | Where-Object { $script:Readme -notmatch ('\|\s*`-' + $_ + '`') })
+            $missing | Should -BeNullOrEmpty -Because "absent from the README parameter table: $($missing -join ', ')"
+        }
+
+        It 'documents every exit code the script defines' {
+            $source = $script:Source
+            $codes = @([regex]::Matches($source, '(?m)^\$Exit\w+\s*=\s*(\d+)') | ForEach-Object { $_.Groups[1].Value })
+            $codes.Count | Should -BeGreaterThan 5 -Because 'the constants must have been found'
+
+            $missing = @($codes | Where-Object { $script:Readme -notmatch ('(?m)^\|\s*' + $_ + '\s*\|') })
+            $missing | Should -BeNullOrEmpty -Because "exit codes missing from the README table: $($missing -join ', ')"
+        }
+
+        It 'documents every key in the JSON result' {
+            # Read a real document rather than scraping the source, so a key
+            # added to the result literal cannot slip past.
+            $run = Invoke-ToolProcess -ScriptPath $script:ToolPath -Arguments @(
+                '-ResultsFile', (Get-FixturePath 'with-failures.xml'), '-Json'
+            )
+            $result = $run.StdOut -join "`n" | ConvertFrom-Json
+            $keys = @($result.PSObject.Properties.Name)
+            $keys.Count | Should -BeGreaterThan 15
+
+            $missing = @($keys | Where-Object { $script:JsonDoc -notmatch ('\|\s*`' + $_ + '`') })
+            $missing | Should -BeNullOrEmpty -Because "absent from the json-output field table: $($missing -join ', ')"
+
+            # And the per-failure entry, which is where fixtureKey was missed.
+            $failureKeys = @($result.failures[0].PSObject.Properties.Name)
+            $undocumented = @($failureKeys | Where-Object { $script:JsonDoc -notmatch ('`' + $_ + '`') })
+            $undocumented | Should -BeNullOrEmpty -Because "absent from the failures[] description: $($undocumented -join ', ')"
+        }
+
+        It 'documents every config key the tool recognises' {
+            # The recognised set drives the unknown-key warning, so a key the
+            # tool accepts but the docs omit is undiscoverable.
+            $known = @([regex]::Match($script:Source, "(?s)\`$knownConfigKeys = @\((.*?)\)").Groups[1].Value |
+                        ForEach-Object { [regex]::Matches($_, "'([^']+)'") } |
+                        ForEach-Object { $_.Groups[1].Value })
+            $known.Count | Should -BeGreaterThan 10 -Because 'the key list must have been found'
+
+            $missing = @($known | Where-Object { $script:ConfigDoc -notmatch ('\|\s*`' + $_ + '`') })
+            $missing | Should -BeNullOrEmpty -Because "absent from the configuration key table: $($missing -join ', ')"
+        }
+
+        It 'names every result format in the README' {
+            foreach ($format in 'test-results', 'test-run', 'testsuites') {
+                $script:Readme | Should -BeLike "*$format*" -Because 'each supported root element should be findable in the README'
+            }
+        }
+    }
+
     Context 'the comment-based help' {
 
         It 'names every result format the parser accepts' {

@@ -8,6 +8,30 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.1.5]
+
+### Fixed
+
+- Documentation corrections found by reviewing the docs against the code.
+  `-Arguments` containing an `-xml:` was documented as winning over
+  `-ResultsFile` unconditionally; that is true only when a test executable is
+  being run, and the unqualified claim described behaviour the tool had
+  deliberately stopped having. The result-format section still said "two
+  loggers ... both are supported" above a three-row table, the test-fixture
+  list predated the NUnit 3 fixtures, the badge table omitted the
+  `-FailOnIgnored` state, and `docs/json-output.md` showed a stale version in
+  two examples.
+
+### Added
+
+- Tests that compare the documentation against the code: every parameter in the
+  README table, every exit-code constant, every key of a real JSON result
+  (including `failures[]`), every recognised config key, and every supported
+  root element. The docs had gone stale three times and each time it was found
+  by reading rather than by anything failing.
+
+---
+
 ## [0.1.4]
 
 ### Fixed

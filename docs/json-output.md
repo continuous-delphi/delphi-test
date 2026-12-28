@@ -9,7 +9,7 @@ document to a file for CI integration; both can be used at once.
 ```json
 {
   "ok": false,
-  "tool": { "name": "delphi-test", "version": "0.1.0" },
+  "tool": { "name": "delphi-test", "version": "0.1.4" },
   "status": "failing",
   "mode": "Execute",
   "format": "NUnit2",
@@ -126,6 +126,10 @@ the front of the document.
 
 ## `-Version -Format json`
 
+The version shown in these examples is illustrative: the pre-commit hook bumps
+the patch number on every commit, so the live value is whatever
+`delphi-test.ps1 -Version` reports.
+
 ```json
-{ "ok": true, "command": "version", "tool": { "name": "delphi-test", "version": "0.1.0" } }
+{ "ok": true, "command": "version", "tool": { "name": "delphi-test", "version": "0.1.4" } }
 ```
